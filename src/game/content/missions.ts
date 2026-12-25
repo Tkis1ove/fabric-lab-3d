@@ -279,12 +279,12 @@ export const MISSIONS: MissionDefinition[] = [
       '再次运行 `permutation` 验收，硬条件为：`val.jainFairness >= 0.85`、`val.goodputGBs >= 32`（GB/s，不是 Gb/s）、`val.retransPct <= 3`（≤3%）。解法不唯一，鼓励对比不同组合的吞吐与重传权衡。'
     ],
     hints: [
-      "提示 1（看懂 ECMP 死穴）：点“ECMP/路由”策略面板，初始是 `ecmp`（普通五元组）。因为 RoCEv2 `dport` 永远是 4791，只看五元组的交换机根本不知道 BTH 里 DestQP 不同；把路由改成 **`eecmp`（Enhanced ECMP）** 就能用 UDF 把 BTH Destination QP 算进哈希。",
-      "提示 2（最稳的纯路由配方 A）：选 `routing = eecmp`，设 `qpPerConn = 4`（不够再试 8 或 16），勾选 `hashSeedPerTier`（不同层不同哈希种子/偏移，防极化）。保持 `superNicReorder` 不开也能测，看看仅靠 QP Scaling + E-ECMP 能把 JFI 推到多少。注意 QP 数只影响新建连接，若提示需重建 QP 请点“应用路由/重置流”或重新跑验收。",
+      "提示 1（看懂 ECMP 死穴）：点左侧「流量」下方的「路由、拥塞与网络制式」面板，初始是 `ecmp`（普通五元组）。因为 RoCEv2 `dport` 永远是 4791，只看五元组的交换机根本不知道 BTH 里 DestQP 不同；把路由改成 **`eecmp`（Enhanced ECMP）** 就能用 UDF 把 BTH Destination QP 算进哈希。",
+      "提示 2（最稳的纯路由配方 A）：选 `routing = eecmp`，设 `qpPerConn = 4`（不够再试 8 或 16），勾选 **`分层独立 Hash Seed`**（`hashSeedPerTier`，防多层同种子哈希极化）。保持 `superNicReorder` 不开也能测，看看仅靠 QP Scaling + E-ECMP 能把 JFI 推到多少。参数修改后对新建立的连接流生效；若旧持续流仍按旧 QP 数哈希，可点流量页的「停止全部流量」后重新点「运行验收」。",
       "提示 3（另一条路配方 B：先散再重排）：如果你直接把 `routing` 改成 `spray` 但忘了开 `superNicReorder`，粒子确实均匀撒满所有链路（JFI 很高），但传统 RoCE GBN 会把乱序当成丢包疯狂重传，`retransPct` 轻松冲破 3% 硬线、goodput 反而下跌！正确搭配是 **`spray` 或 `adaptive` + `superNicReorder: true`**（DDP 硬件按序落盘/落显存吸收乱序）。",
       '提示 4（两个指标不要只看一个）：Jain 公平指数高只说明各链路“均匀”，不保证绝对吞吐达标——例如所有链路一起拥塞丢包时 JFI 也可能是 1.0。本关同时考核 `goodputGBs >= 32` 和 `retransPct <= 3`，所以调好后要点“运行验收”（不要只看 live 面板瞬时值）；若弹出失败结算框，点「返回继续调优」即可带着上次验收指标接着改。'
     ],
-    referenceSolution: "参考路径 A（Meta E-ECMP 路线）：执行 `updatePolicy({ routing: \"eecmp\", qpPerConn: 4, hashSeedPerTier: true, superNicReorder: false })`（若引擎提供路由重置/应用按钮则点击应用）。这会把 `policy.routingEnhanced` 置 1（eecmp 属增强路由），DestQP 参与哈希 + 多 QP 分流 + 各层不同 seed 消除极化，通常可将 JFI 提升到 0.85 以上、goodputGBs 推到 32 GB/s 以上且重传接近 0；若个别种子组合 JFI 仍在边界，把 `qpPerConn` 提到 16 再验收。参考路径 B（AR/Spray + 智能 SuperNIC 路线）：执行 `updatePolicy({ routing: \"adaptive\"（或 \"spray\"）, superNicReorder: true, hashSeedPerTier: true, qpPerConn: 4 })`，端侧硬件重排（DDP）消除乱序对 RC 的重传误伤，跑 `permutation` 验收（6 秒）同样可达 JFI ≥0.85、goodputGBs ≥32、retransPct ≤3%。纯 `spray` 而 `superNicReorder:false` 是教学预设的反面教材，会因乱序重传导致 `retransPct` 超标。",
+    referenceSolution: "参考路径 A（Meta E-ECMP 路线）：执行 `updatePolicy({ routing: \"eecmp\", qpPerConn: 4, hashSeedPerTier: true, superNicReorder: false })`（参数对新流生效；持续旧流可按「停止全部流量」后重启）。这会把 `policy.routingEnhanced` 置 1（eecmp 属增强路由），DestQP 参与哈希 + 多 QP 分流 + 各层不同 seed 消除极化，通常可将 JFI 提升到 0.85 以上、goodputGBs 推到 32 GB/s 以上且重传接近 0；若个别种子组合 JFI 仍在边界，把 `qpPerConn` 提到 16 再验收。参考路径 B（AR/Spray + 智能 SuperNIC 路线）：执行 `updatePolicy({ routing: 'adaptive', superNicReorder: true, hashSeedPerTier: true, qpPerConn: 4 })（或将 routing 改为 'spray'）`，端侧硬件重排（DDP）消除乱序对 RC 的重传误伤，跑 `permutation` 验收（6 秒）同样可达 JFI ≥0.85、goodputGBs ≥32、retransPct ≤3%。纯 `spray` 而 `superNicReorder:false` 是教学预设的反面教材，会因乱序重传导致 `retransPct` 超标。",
     knowledge: [
       "哈希碰撞与哈希极化是两个不同层次的问题：碰撞是单层球箱随机多对一（8 流 8 路完美不撞概率仅 `8!/8^8≈0.24%`，期望空闲链路 `8(7/8)^8≈2.75` 条）；极化是多层交换机用相同 seed/字段导致跨级选择相关。前者靠增熵，后者靠各层不同 seed/offset/字段或互质成员数。",
       "QP Scaling 必须与交换机能感知新熵配合：NCCL 默认 `NCCL_IB_QPS_PER_CONNECTION=1`；仅把 QP 从 1 加到 16，若交换机仍只哈希固定 dport=4791 等五元组且 sport 映射不变，收益有限；E-ECMP 用 UDF 哈希 BTH DestQP 直接利用 24-bit QP 空间。",
@@ -311,16 +311,16 @@ export const MISSIONS: MissionDefinition[] = [
     briefing: "本关载入完成后，控制器会在后台悄悄把 **2 条 fabric 链路**置为亚健康慢链状态：`status` 仍然显示 **`up`**（看起来灯是亮的、邻居也在），但 `health` 被设为 **`0.5`**（有效带宽打半折甚至更低），同时 `ber`（纠错前误码率）升高。这就是最折磨人的 **Fail-slow / Gray Failure**：交换机不报 Link Down，普通连通性 ping 也能通，但慢链路上的包要么排队翻倍耗时，要么因误码/FEC 压力导致吞吐下滑。集合通信是木桶——一条慢链路就能把几千块健康 GPU 拖成陪跑。",
     story: "训练平台晨会汇报：过去 24 小时集群 MFU 无缘无故掉了 12%，没有任何节点掉线，没有 NCCL timeout，没有 GPU Xid 致命错误。重启训练脚本也没用，因为调度器又把任务分到了同一批机架。Meta Llama 3 报告里那句话被贴在故障单上：“Still-functioning but slow stragglers… even a single straggler can slow down thousands of other GPUs.” 你的任务是用诊断工具找出这两条“装健康”的慢链，把它们修好并恢复同步步进一致性。",
     goalsText: [
-      "运行一次**诊断扫描**：点击工具栏/诊断面板的“诊断扫描”按钮（对应 `runDiagnosticScan()`），或在终端执行 `ibdiagnet`（会触发完整扫描并置 `flag.diagScanned == 1`）。扫描报告会列出 `health` 下降、BER 超阈值或带宽异常的嫌疑链路。",
+      "运行一次**诊断扫描**：点击左侧任务页目标下方的「运行诊断扫描定位故障链路」按钮（对应 `runDiagnosticScan()`），或在终端执行 `ibdiagnet`（会触发完整扫描并置 `flag.diagScanned == 1`）。扫描报告会列出 `health` 下降、BER 超阈值或带宽异常的嫌疑链路。",
       "在拓扑上点击被标红/标黄的嫌疑 fabric 链路，查看右侧链路 Inspector：对比标称 `speedGbps` 与实际吞吐/利用率、`health`（正常应为 1.0，故障为 0.5）与误码/光功率/温度备注。注意区分 fail-slow（状态 up 但 health/BER 异常）与 fail-stop（status=down）以及正常链路被拥塞反压波及的间接降速。",
-      "**物理修复全部慢链**：选中异常链路后点击链路检查器中的“恢复链路 / 更换光模块与线缆（Recover）”按钮（对应 `injectFault({ linkId }, \"recover\")`），直到所有链路 `health` 恢复 1.0、误码回到正常水平，即 `val.unhealthyLinks == 0`。",
+      "**物理修复全部慢链**：点击任务页黄色异常链路 chip（或搭建页 WARN 项）打开链路检查，点顶部主色按钮「立即恢复健康（更换光模块 / 恢复 100% 速率）」（对应 `injectFault({ linkId }, \"recover\")`），直到所有链路 `health` 恢复 1.0、误码回到正常水平，即 `val.unhealthyLinks == 0`。",
       "（重要规则说明）你也可以临时开启 IB 自适应路由绕开坏链观察业务改善，但**本关硬条件要求 `val.unhealthyLinks == 0`**——只绕开不修线不会让故障链路恢复健康计数，必须对故障链路执行 recover/更换模块。",
       '点击“运行验收压测”执行 `fail-slow` 集体通信验收（AllReduce，6 秒），确认 `flag.diagScanned == 1`、`val.unhealthyLinks == 0`，且最慢 rank 与 median rank 步时间之比 `val.slowestRankRatio <= 1.25`。'
     ],
     hints: [
-      "提示 1（先扫描留证据）：直接点界面上的“诊断扫描 / 运行诊断（Run Diagnostics）”按钮，等进度条从 0 走到 1——它会置 `flag.diagScanned = 1` 并弹出诊断报告。终端玩家输入 `ibdiagnet` 或 `ibdiagnet -ber` 同样能触发诊断。只凭肉眼扫几百条线很难找全两条 health=0.5 的链路。",
+      "提示 1（先扫描留证据）：直接点左侧任务页「实时目标进度」下方的「运行诊断扫描定位故障链路」按钮，等进度条从 0 走到 1——它会置 `flag.diagScanned = 1` 并弹出诊断报告。终端玩家输入 `ibdiagnet` 或 `ibdiagnet -ber` 同样能触发诊断。只凭肉眼扫几百条线很难找全两条 health=0.5 的链路。",
       "提示 2（fail-slow 怎么看出来）：选中链路看 Inspector 的 `Health` 和 `BER`（以及有效吞吐估算），不要只看 `Status: up`。本关引擎语义里 `unhealthyLinks` 统计的是 `status == down` 或 `health < 0.99` 或 BER 超阈值的链路（正常未连外部网络的内部 PCIe/NVLink 链路不算，本集群也不存在那种干扰）。",
-      "提示 3（一键修复两条故障链）：在链路详情卡片里点“恢复链路（Recover）/ 更换光模块”按钮（对应 `injectFault({ linkId: 当前选中链路ID }, \"recover\")`）。如果报告列了 2 个 linkId，就分别选中它们各修一次。修完后再跑一次诊断确认报告里无剩余降速项。",
+      "提示 3（一键修复两条故障链）：点击任务页黄色异常链路 chip 打开链路详情，点顶部主色「立即恢复健康」按钮（对应 `injectFault({ linkId: 当前选中链路ID }, \"recover\")`）。如果报告列了 2 个 linkId，就分别选中它们各修一次。修完后再跑一次诊断确认报告里无剩余降速项。",
       '提示 4（为什么开了 AR 仍要修线）：把 `routing` 切到 `adaptive` 能让 NCCL/网络流绕开半速链路、改善 `slowestRankRatio`，这在真实集群是优秀的“先保业务”临时止血手段；但本关为了训练完整运维闭环，硬条件写了 `val.unhealthyLinks == 0`，所以止血后请回到物理层把脏光端面/坏模块用 `recover` 真正修好，最后跑“运行验收”更新 `val.slowestRankRatio`（≤1.25）。'
     ],
     referenceSolution: "标准修复闭环：① 载入后控制器注入 2 条 fabric 链路 `health=0.5` 且 BER 抬升（status 仍 up）。② 调用 `runDiagnosticScan()`（或终端执行 `ibdiagnet` / `ibdiagnet -ber`），等待扫描完成，`flag.diagScanned` 变为 1，并从 `getDiagnosisState().report` 中取得两条异常链路的 linkId。③ 对每条异常链路调用 `injectFault({ linkId }, \"recover\")`（在 UI 上就是选中链路→点“更换光模块/恢复链路”按钮），将 `health` 恢复为 1、BER 恢复正常、保持 `status=\"up\"`。④（可选验证因果）修线前先跑 `fail-slow` 验收能看到 `slowestRankRatio > 1.25`；修线后点击“运行验收”（`validation.kind=\"fail-slow\"`，内部跑 collective AllReduce，messageMb=256，durationRealSec=6），验证 `unhealthyLinks === 0`（val 值，注意 `op: \"==\"`, `target: 0`）且 `slowestRankRatio <= 1.25`。",
@@ -354,13 +354,13 @@ export const MISSIONS: MissionDefinition[] = [
     story: "架构评审会上，网络团队申请采购一批支持 SHARP 的新款 IB 交换机，算力团队负责人质疑：“交换机不就是转发包的吗？把加法搬到交换机里，难道能把一根 400G 网线变成 800G？”请你用这台仿真器做一组无可辩驳的对照实验：同一组 GPU、同一个 256 MB AllReduce，先跑 Ring 基线，再开在网归约，把 `wireReductionRatio`、物理 wire 字节和 SM 占用并排展示给评审看。",
     goalsText: [
       "先用默认配置（`collectiveAlgo = ring`、`sharp = false`）点击“运行验收”跑一次 Ring 基线（`collective` 验收，固定 `S = 256 MB`，6 秒；基线通常达不到硬指标，弹出结算框后点 **「返回继续调优」** 即可保留拓扑与参数继续实验），记下基准的 `busbwGBs`、`wireGBs`、`wireReductionRatio` 和 `smOccupancyPct`（Ring 的 `wireReductionRatio` 相对自身为 1）。",
-      "在“集合通信（Collective）”策略面板把算法 `policy.collectiveAlgo` 选为 **`sharp`**，同时打开 **`policy.sharp = true`** 并确认 **`policy.fabric = \"ib\"`**（SHARP 卸载要求 IB 交换网络，RoCE 交换机没有 IB SHARP）。",
+      "在左侧「流量 → NCCL 集合通信」面板把算法 `policy.collectiveAlgo` 选为 **`sharp`**，同时打开左侧「IB SHARP 卸载」开关（**`policy.sharp = true`**） 并确认 **`policy.fabric = \"ib\"`**（SHARP 卸载要求 IB 交换网络，RoCE 交换机没有 IB SHARP）。",
       "也可以对比 `collectiveAlgo` 为 `nvlstree` 或 NVLS 组合：NVLS/NVLSTree 在机内 NVSwitch 域内做 NVLink SHARP，但跨机若是普通 Tree（`nvlstree`）跨机线上字节不会降到全 SHARP 水平。本关跨机验收硬指标是**线上物理字节比 `wireReductionRatio <= 0.6`**（相对同组 Ring 线上字节至少减少 40%），推荐用 **IB SHARP（`sharp`）或机内 NVLS + 跨机 SHARP 组合**达标。",
-      "如果开启 SHARP 用户缓冲注册时提示与 PXN 冲突，按官方规则关闭 `policy.pxn`（等价 `NCCL_PXN_DISABLE=1`）；保证 `policy.gdr = true`（SHARP 数据进出 NIC 仍走 GPUDirect RDMA 读写 HBM）。",
+      "若日志提示 SHARP 缓冲注册与 PXN 冲突再关闭 `policy.pxn`（默认 pxn=true 实测通常也能达标，不必强行关）；保证 `policy.gdr = true`（SHARP 数据进出 NIC 仍走 GPUDirect RDMA 读写 HBM）。",
       '运行验收直到三个硬条件同时满足：`val.wireReductionRatio <= 0.6`、`val.busbwGBs >= 20 GB/s`、`val.smOccupancyPct <= 35%`。同时观察 HUD 上 `busbw` 与 `wireGBs` 的差异。'
     ],
     hints: [
-      "提示 1（三个开关位置缺一不可）：想让 `collectiveAlgo = \"sharp\"` 真正生效，光在下拉里选 `sharp` 还不够——检查右侧开关 **`SHARP`（`policy.sharp`）是否为 true**、以及 **`fabric` 是否等于 `ib`**。若你切到了 `rocev2`，IB SHARP 会自动不可用；RoCE 上只能单机内 NVLS 或 NVLSTree，跨机 `wireReductionRatio` 可能停在 ~0.65 以上，过不了本关 ≤0.6 的门槛。",
+      "提示 1（三个开关位置缺一不可）：想让 `collectiveAlgo = \"sharp\"` 真正生效，在左侧 NCCL 算法卡片里选 `sharp` 还不够——确认下方 **`IB SHARP 卸载` 开关（`policy.sharp`）已打开**、以及 **`fabric` 是否等于 `ib`**。若你切到了 `rocev2`，IB SHARP 会自动不可用；RoCE 上只能单机内 NVLS 或 NVLSTree，跨机 `wireReductionRatio` 可能停在 ~0.65 以上，过不了本关 ≤0.6 的门槛。",
       "提示 2（SHARP 省的是什么）：SHARP 并没有把单根 400G 光纤变粗，而是把“4 份数据在路上分别跑、到 GPU 再加”改成“到第一级支持 SHARP 的交换机里就把 4 份加总成 1 份再往上送，结果再沿树组播分发”。因此每个端点只需上行发一份 S、下行收一份结果 S（合计约 2S），物理共享链路上的重复字节被消掉，线上 `wireGBs` 和 `wireReductionRatio` 应声下降。",
       "提示 3（为什么 busbw 还是 ≥20 GB/s 而且 SM 占用变低）：验收里的 `busbwGBs` 是按集合通信逻辑完成时间归一化（AllReduce 乘 `2(N−1)/N`）算出的等效总线带宽，在大消息全带宽模型下 NDR 400G（50 GB/s 线速）可轻松超过 20 GB/s；而交换机 AN 替你做了加法后，GPU SM 不必反复做多步读写归约，`smOccupancyPct` 会显著低于 Ring 基线（轻松低于 35%）。",
       '提示 4（NVLSTree 为什么常常过不了这一关）：`NVLSTree` = 机内 NVLink SHARP + 跨机普通 Tree。它省掉了机内 NVLink 的字节和 SM，但**跨机那一段网络仍是普通 Tree 逐份传数据**，相对纯 Ring 的跨机物理字节缩减有限（本关提示中典型约 0.65，> 0.6）。本关验收统计的是跨机 fabric 线上的字节缩减比，所以请优先选 `sharp`（IB SHARP），或 `nvls` 配合跨机 SHARP（若引擎的 `nvls` 实现走 CollNet+IB SHARP，也可实测对比）。'
@@ -383,28 +383,28 @@ export const MISSIONS: MissionDefinition[] = [
     id: "m8-diy-architect",
     index: 8,
     title: "第八关：从零设计 32 卡 AI 后端网",
-    subtitle: "预算 900 积分内为 8 台 4-GPU 裸服务器搭建可跑 AllReduce 的骨干",
+    subtitle: "预算 360 积分内为 8 台 4-GPU 裸服务器搭建可跑 AllReduce 的骨干",
     difficulty: 3,
     tags: ['拓扑搭建', 'Rail-Clos', '预算优化', 'applyFabric', 'DIY'],
     presetId: "bare-servers",
     presetParams: { nodeCount: 8, gpusPerNode: 4, nicsPerNode: 4, networkSpeedGbps: 400, oversubscription: 1 },
     initialPolicy: { fabric: 'ib', gdr: true, smEnabled: true, routing: 'eecmp', qpPerConn: 4, hashSeedPerTier: true, collectiveAlgo: 'ring', ncclProto: 'Simple' },
-    briefing: "你面前只有 8 台裸服务器（每台 4 张 GPU，4 张 NIC 按 `rail = 0, 1, 2, 3` 分轨分布），加起来 **32 块 GPU**，但它们之间目前没有任何外部交换机、也没有任何跨机链路——每块 GPU 出不了机箱。你的预算上限是 **`costBudget = 900` 积分**。参考预算量级：一台 Leaf 约 20 分、一台 Spine 约 30 分、一条 fabric 链路约 2 分（精确成本以左侧面板 `TopologyCapacitySummary.costCredits` 实时计算为准）。请搭出一套 1:1 或合理收敛的骨干，让跨机 AllReduce 跑出达标的 `busbw`，且不超预算、不留故障链。",
-    story: "实验室拿到一批拆机裸服务器（8 节点 × 4 卡），财务只批了 900 积分的二手交换机和线缆预算，让你在一周内把它们变成一台能跑 32 卡 AllReduce 的训练小集群。师兄提醒：“别一上来全互联拉 32×31 根线，也别只给 0 号卡接线让剩下 3 张 NIC 看戏。看清每台机器有 4 个 rail 的 NIC——按轨道接还是直接一键生成 Rail-Clos，先算成本再动手。”",
+    briefing: "你面前只有 8 台裸服务器（每台 4 张 GPU，4 张 NIC 按 `rail = 0, 1, 2, 3` 分轨分布），加起来 **32 块 GPU**，但它们之间目前没有任何外部交换机、也没有任何跨机链路——每块 GPU 出不了机箱。你的预算上限是 **`costBudget = 360` 积分**。参考预算量级：一台 Leaf 约 20 分、一台 Spine 约 30 分、一条 fabric 链路约 2 分（精确成本以左侧面板 `TopologyCapacitySummary.costCredits` 实时计算为准）。请搭出一套 1:1 或合理收敛的骨干，让跨机 AllReduce 跑出达标的 `busbw`，且不超预算、不留故障链。",
+    story: "实验室拿到一批拆机裸服务器（8 节点 × 4 卡），财务只批了 360 积分的二手交换机和线缆预算，让你在一周内把它们变成一台能跑 32 卡 AllReduce 的训练小集群。师兄提醒：“别一上来全互联拉 32×31 根线，也别只给 0 号卡接线让剩下 3 张 NIC 看戏。看清每台机器有 4 个 rail 的 NIC——按轨道接还是直接一键生成 Rail-Clos，先算成本再动手。”",
     goalsText: [
       "先在拓扑面板点击任意服务器的 NIC 查看它的 `rail` 属性（0..3）与速率（400 Gb/s），确认机内 PCIe/GPU 链路已就绪；注意左侧面板实时显示的 GPU 总数、交换机数、链路数和 `costCredits`（预算积分）。",
       "最快路线：打开左侧「搭建」面板的骨干生成卡片，模式选择 **`轨道优化 Rail-Clos`**（`rail-clos`）或 `标准 Clos / Fat-tree`，点击按钮 **「在当前服务器上生成 / 重建骨干」**（对应 `applyFabric`），建议参数 `oversubscription: 1`（1:1 非阻塞，若超预算再试 2 或增大 leafRadix 减少交换机台数）和 `speedGbps: 400`，点击应用生成 Leaf/Spine 与连线。",
       "手动路线（理解物理连接）：用添加设备放置 **8 台 `ibLeaf`**（每个 rail 2 台，每台覆盖 4 个节点的同轨 NIC）和 **4 台 `ibSpine`**；用“连接（Connect）”模式把每台服务器的第 `r` 张 NIC（rail r）连到该 rail 对应的 Leaf（每台 Leaf 下挂 4 个节点同轨 NIC = 4 条下行），再把每台 Leaf 连到全部 4 台 Spine（每台 Leaf 4 条上行 = 4 条，**下行:上行 = 4:4 = 1:1**）。",
-      "预算核对：上面手动配方交换机成本约 `8×20 + 4×30 = 280` 分；链路共 32 条服务器下行 + 32 条 Leaf–Spine 上行 = 64 条，按每条约 2 分估算约 128 分，总计约 **408 分**（远低于 900 上限）！连完后确认没有误连的 `down`/降速链路，所有外部链路 `up` 且 `health = 1`。",
-      '点击“运行验收压测”执行 `collective` AllReduce 验收（6 秒），同时满足硬条件：`val.gpuCount >= 32`、`val.unhealthyLinks == 0`、`val.costCredits <= 900`、`val.busbwGBs >= 18 GB/s`。'
+      "预算核对：上面手动配方交换机成本约 `8×20 + 4×30 = 280` 分；链路共 32 条服务器下行 + 32 条 Leaf–Spine 上行 = 64 条，按每条约 2 分估算约 128 分，总计约 **320 分**（远低于 360 上限）！连完后确认没有误连的 `down`/降速链路，所有外部链路 `up` 且 `health = 1`。",
+      '点击“运行验收压测”执行 `collective` AllReduce 验收（6 秒），同时满足硬条件：`val.gpuCount >= 32`、`val.unhealthyLinks == 0`、`val.costCredits <= 360`、`val.busbwGBs >= 18 GB/s`。'
     ],
     hints: [
-      "提示 1（最省事的一键配方）：左侧「搭建」面板找到骨干生成卡片，模式下拉选 **`轨道优化 Rail-Clos`**（`rail-clos`），收敛比下拉选 **`1 : 1`**（对应 `oversubscription: 1`），Fabric 链路速率选 **`400 Gb/s`**，点 **「在当前服务器上生成 / 重建骨干」** 按钮（`applyFabric`）。生成后立刻看左侧容量面板的 `costCredits`：若大于 900，撤销（Undo）后把 `oversubscription` 改成 `2`（减少 Spine/上行链路数，400G 下跑 ≥18 GB/s 的 AllReduce 仍绰绰有余）或调大 `leafRadix` 减少 Leaf 台数再生成。",
+      "提示 1（最省事的一键配方）：左侧「搭建」面板找到骨干生成卡片，模式下拉选 **`轨道优化 Rail-Clos`**（`rail-clos`），收敛比下拉务必手动选 **`1 : 1`**（面板默认可能是 2:1，2:1 过不了本关收敛比目标）（对应 `oversubscription: 1`），Fabric 链路速率选 **`400 Gb/s`**，点 **「在当前服务器上生成 / 重建骨干」** 按钮（`applyFabric`）。生成后立刻看左侧容量面板的 `costCredits`：若大于 360，撤销（Undo）后把 `oversubscription` 改成 `2`（减少 Spine/上行链路数，400G 下跑 ≥18 GB/s 的 AllReduce 仍绰绰有余）或调大 `leafRadix` 减少 Leaf 台数再生成。",
       "提示 2（手动连线时别漏 NIC）：初始每台 4-GPU 服务器有 **4 张 NIC**，`rail` 分别是 0、1、2、3。如果你把 4 张 NIC 全插到同一台普通交换机，或者只接了 rail 0，跨机带宽和 `crossLeafTrafficRatio` 都会难看。按 rail 分开接 Leaf（第 r 张 NIC 进 Rail-r Leaf）最贴合 NCCL 多通道条带化。",
-      "提示 3（预算怎么算最直观）：点左侧面板查看 `costCredits` 明细（`computeTopologyCapacity` 计算）。1 台 Leaf ≈20 分、1 台 Spine ≈30 分、1 条 fabric 链路 ≈2 分。900 分预算非常宽裕——参考解只花约 400 多分。如果超支，优先合并冗余 Leaf 台数、减少 Spine 台数或把 `oversubscription` 从 1 调到 2，**不要乱拔服务器到 Leaf 的下行线导致节点失联**。",
-      '提示 4（为什么 `busbwGBs` 不达标）：如果 `gpuCount=32`、`unhealthyLinks=0`、成本也低于 900，唯独验收 `busbwGBs < 18`，通常是：① 只给部分节点接了外部骨干，其他节点跨机不可达；② 外部链路被建成了低速（如误选 100G/PCIe 链路而非 400G IB fabric 链路）；③ IB SM 尚未 sweep 就绪（点一次“SM Sweep”或检查 `smEnabled:true` 下 `ibstat` 是否有 LID）；④ 收敛比被超订得太狠且流量跨轨挤在一根上联。修好连接后重新点“运行验收”更新 `val.*`。'
+      "提示 3（预算怎么算最直观）：点左侧面板查看 `costCredits` 明细（`computeTopologyCapacity` 计算）。1 台 Leaf ≈20 分、1 台 Spine ≈30 分、1 条 fabric 链路 ≈2 分。360 分预算非常宽裕——参考解只花约 400 多分。如果超支，优先合并冗余 Leaf 台数、减少 Spine 台数或把 `oversubscription` 从 1 调到 2，**不要乱拔服务器到 Leaf 的下行线导致节点失联**。",
+      '提示 4（为什么 `busbwGBs` 不达标）：如果 `gpuCount=32`、`unhealthyLinks=0`、成本也低于 360，唯独验收 `busbwGBs < 18`，通常是：① 只给部分节点接了外部骨干，其他节点跨机不可达；② 外部链路被建成了低速（如误选 100G/PCIe 链路而非 400G IB fabric 链路）；③ IB SM 尚未 sweep 就绪（点一次“SM Sweep”或检查 `smEnabled:true` 下 `ibstat` 是否有 LID）；④ 收敛比被超订得太狠且流量跨轨挤在一根上联。修好连接后重新点“运行验收”更新 `val.*`。'
     ],
-    referenceSolution: "一键参考解：确认 `policy.fabric = \"ib\"`、`gdr = true`、`collectiveAlgo = \"ring\"`（或让 validation 跑 Ring），执行 `applyFabric(\"rail-clos\", { oversubscription: 1, speedGbps: 400 })`（若该生成器对 8×4 拓扑计算出的 `costCredits` 超 900，改为 `applyFabric(\"rail-clos\", { oversubscription: 2, speedGbps: 400 })` 或调大 `leafRadix`）。随后执行 `runSmSweep()`（确保 IB LFT 就绪），点击“运行验收”（`validation.kind = \"collective\"`, `algo = \"ring\"`, messageMb=128, durationRealSec=6）。手动等价解（成本最清晰）：建 8 台 ibLeaf（每 rail 2 台，各接 4 台服务器同 rail NIC）+ 4 台 ibSpine，每台 Leaf 4 条下行（到 4 个节点的对应 rail NIC）+ 4 条上行（到 4 台 Spine 各 1 条），总 fabric 链路 64 条，按参考成本约 408 积分，远低于 900；1:1 收敛与 400G 链路下 AllReduce busbw 可轻松超过 18 GB/s。引擎的 `unhealthyLinks` 只统计 `status=down` 或 `health<0.99`/BER 超阈值的异常链路，正常未接外部网的内部 PCIe/NVLink 链路不会被误算。",
+    referenceSolution: "一键参考解：确认 `policy.fabric = \"ib\"`、`gdr = true`、`collectiveAlgo = \"ring\"`（或让 validation 跑 Ring），执行 `applyFabric(\"rail-clos\", { oversubscription: 1, speedGbps: 400 })`（若该生成器对 8×4 拓扑计算出的 `costCredits` 超 360，改为 `applyFabric(\"rail-clos\", { oversubscription: 2, speedGbps: 400 })` 或调大 `leafRadix`）。随后执行 `runSmSweep()`（确保 IB LFT 就绪），点击“运行验收”（`validation.kind = \"collective\"`, `algo = \"ring\"`, messageMb=128, durationRealSec=6）。手动等价解（成本最清晰）：建 8 台 ibLeaf（每 rail 2 台，各接 4 台服务器同 rail NIC）+ 4 台 ibSpine，每台 Leaf 4 条下行（到 4 个节点的对应 rail NIC）+ 4 条上行（到 4 台 Spine 各 1 条），总 fabric 链路 64 条，按参考成本约 320 积分，远低于 360；1:1 收敛与 400G 链路下 AllReduce busbw 可轻松超过 18 GB/s。引擎的 `unhealthyLinks` 只统计 `status=down` 或 `health<0.99`/BER 超阈值的异常链路，正常未接外部网的内部 PCIe/NVLink 链路不会被误算。",
     knowledge: [
       "拓扑成本主要来自**交换机台数（ASIC/机箱）与跨层光链路/光模块数**，而不只是服务器内部连线；用收敛比换成本时，下行:上行从 1:1 放宽到 2:1 意味着跨层可用上行减半，省 Spine 的同时降低了跨 Leaf 最坏对分带宽。",
       "Rail-Clos 让每台服务器第 `r` 张 NIC 进同一 rail 的 Leaf：只要 Leaf 覆盖全部或成组节点，同轨跨机流不必跨 Spine；配合 NCCL 多通道把不同 channel 分布到不同 rail，可以并行吃满多路 NIC 带宽。",
@@ -412,12 +412,13 @@ export const MISSIONS: MissionDefinition[] = [
       '工程上先在预算约束内满足无阻塞（或低收敛）和全节点可达，再用 `routing=eecmp` + `qpPerConn` 或合理多通道减少剩余哈希碰撞——比盲目堆 Spine 台数更有效。'
     ],
     objectives: [
-      { metric: 'val.gpuCount', op: '>=', target: 32, label: '集群物理 GPU 总数（≥32）', unit: '块', scope: 'validation' },
-      { metric: 'val.unhealthyLinks', op: '==', target: 0, label: 'down 或亚健康物理链路数 = 0', unit: '条', scope: 'validation' },
-      { metric: 'val.costCredits', op: '<=', target: 900, label: 'Fabric 搭建预算成本（≤900 积分）', unit: '积分', scope: 'validation' },
+      { metric: 'val.gpuCount', op: '>=', target: 32, label: '集群物理 GPU 总数（≥32）', unit: '块', scope: 'live' },
+      { metric: 'val.unhealthyLinks', op: '==', target: 0, label: 'down 或亚健康物理链路数 = 0', unit: '条', scope: 'live' },
+      { metric: 'val.costCredits', op: '<=', target: 360, label: '骨干搭建预算成本（≤360 积分）', unit: '积分', scope: 'live' },
+      { metric: 'val.oversubscriptionWorst', op: '<=', target: 1.25, label: 'Leaf 最坏收敛比（≤1.25，默认 2:1 需切 1:1）', scope: 'live' },
       { metric: 'val.busbwGBs', op: '>=', target: 18, label: '跨机 AllReduce 归一化带宽 busbw（≥18 GB/s）', unit: 'GB/s', scope: 'validation' }
     ],
-    costBudget: 900,
+    costBudget: 360,
     validation: { kind: 'collective', label: '自建骨干上的 32 卡 AllReduce 验收', messageMb: 128, algo: 'ring', durationRealSec: 6 }
   }
 ];

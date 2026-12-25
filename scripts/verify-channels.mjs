@@ -289,7 +289,8 @@ try {
   });
   check(Boolean(dotClickPt), 'Found clickable flowing dot instance on line', JSON.stringify(dotClickPt));
   if (dotClickPt) {
-    await page.evaluate(() => window.__FABRIC_LAB__.controller.selectPacket(null));
+    await page.evaluate(() => { window.__FABRIC_LAB__.controller.setSimPaused(true); window.__FABRIC_LAB__.controller.selectPacket(null); });
+    await page.waitForTimeout(150);
     await page.mouse.click(dotClickPt.sx, dotClickPt.sy);
     await page.waitForTimeout(600);
     const capInfo = await page.evaluate(() => ({
@@ -297,6 +298,7 @@ try {
       rightTab: document.querySelector('.fl-right-panel .fl-panel-tab.is-active')?.textContent || '',
     }));
     check(capInfo.packetId !== null && capInfo.rightTab.includes('协议栈'), 'Clicking flowing round dot captures real data packet and opens protocol panel', JSON.stringify(capInfo));
+    await page.evaluate(() => window.__FABRIC_LAB__.controller.setSimPaused(false));
   }
 
   // Multi-flow parallel lines + clearance

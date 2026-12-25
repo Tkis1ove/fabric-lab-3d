@@ -586,6 +586,21 @@ function LinkInspector() {
           <strong>{formatGbps(effGbps, 'Gb/s')} <small>= {formatGbps(effGbps, 'GB/s')}</small></strong>
           <small>标称 {formatGbps(link.speedGbps, 'Gb/s')} × health {(link.health * 100).toFixed(0)}%</small>
         </div>
+        {(link.health < 0.99 || link.status !== 'up' || link.ber > 1e-6) && (
+          <button type="button" className="fl-btn fl-btn--primary fl-btn--block fl-mt-sm" style={{ marginTop: 8, marginBottom: 8, fontWeight: 700 }}
+            onClick={() => { controller.injectFault({ linkId: link.id }, 'recover'); setMsg(`已执行 recover：${link.label || link.id} 恢复健康（health 100%、BER 正常）。`) }}>
+            立即恢复健康（更换光模块 / 恢复 100% 速率）
+          </button>
+        )}
+        <label className="fl-field" style={{ marginTop: 8 }}>
+          <span>修改标称链路速率 (Gb/s) · 即时生效</span>
+          <input type="number" min={1} step={50} value={link.speedGbps} onChange={(e) => { const v = Number(e.target.value); if (v > 0) controller.updateLinkSpeed(link.id, v) }} />
+        </label>
+        <div className="fl-chip-wrap fl-chip-wrap--tight" style={{ marginTop: 5, marginBottom: 6 }}>
+          {[100, 200, 400, 800].map((s) => (
+            <button key={s} type="button" className={`fl-chip ${link.speedGbps === s ? 'is-active' : ''}`} onClick={() => controller.updateLinkSpeed(link.id, s)}>{s}G</button>
+          ))}
+        </div>
         <div className="fl-kv-list">
           <div><span>lanes / 代次</span><strong>{link.lanes}{link.pcieGen ? ` · PCIe Gen${link.pcieGen}` : ''}{link.nvlinkGen ? ` · NVLink Gen${link.nvlinkGen}` : ''}</strong></div>
           <div><span>MPS / MTU</span><strong>{link.mpsBytes} B / {link.mtuBytes} B</strong></div>

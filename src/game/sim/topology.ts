@@ -1721,9 +1721,9 @@ export function validateTopology(topology: Topology): TopologyIssue[] {
     })();
     if (!isExternalSegment) continue;
     if (isIbPolicy && l.medium === 'eth') {
-      push('error', 'fabric-medium-mismatch', `policy.fabric=ib 下存在以太网（eth）外部链路：${l.a} ↔ ${l.b}；IB 子网请统一使用 medium=ib`, [l.a, l.b], [l.id]);
+      push('error', 'fabric-medium-mismatch', `当前全局网络制式为 InfiniBand，但链路 ${topology.devices.find((d) => d.id === l.a)?.label ?? l.a} ↔ ${topology.devices.find((d) => d.id === l.b)?.label ?? l.b} 是以太网（eth）介质：可点击下方「统一为当前制式」修复按钮把该链路与交换机转为 RoCE/以太网，或在流量页「网络传输制式」整体切到 IB（IB 交换机不能接 eth 线）`, [l.a, l.b], [l.id]);
     } else if (!isIbPolicy && l.medium === 'ib') {
-      push('error', 'fabric-medium-mismatch', `policy.fabric=${topology.policy.fabric}（以太网 RoCE/UET）下存在 InfiniBand（ib）外部链路：${l.a} ↔ ${l.b}；请切换 medium=eth`, [l.a, l.b], [l.id]);
+      push('error', 'fabric-medium-mismatch', `当前全局网络制式为 ${topology.policy.fabric}（以太网/RoCE），但链路 ${topology.devices.find((d) => d.id === l.a)?.label ?? l.a} ↔ ${topology.devices.find((d) => d.id === l.b)?.label ?? l.b} 是 InfiniBand（ib）介质：可点击下方「统一为当前制式」修复按钮把该链路与交换机转为 IB，或把交换机换用以太网 ethLeaf/ethSpine（IB 交换机改接 eth 同样会报错）`, [l.a, l.b], [l.id]);
     }
   }
 
@@ -1734,7 +1734,7 @@ export function validateTopology(topology: Topology): TopologyIssue[] {
       const isLidDevice = d.kind === 'ibLeaf' || d.kind === 'ibSpine' || d.kind === 'nic';
       if (!isLidDevice) continue;
       if (d.lid === 0xffff || (d.kind === 'nic' && d.lid <= 0)) {
-        push('warn', 'lid-unassigned', `IB 设备 ${d.label} 尚未分配 LID（Subnet Manager 未运行或拓扑刚变更，属上电初始态而非硬件故障）：按 U 或点「启动 SM 扫描」即可下发 LID 与转发表`, [d.id]);
+        push('warn', 'lid-unassigned', `IB 设备 ${d.label} 尚未分配 LID（Subnet Manager 未运行或拓扑刚变更，属上电初始态而非硬件故障）：若刚生成/修改拓扑，IB 自动扫描约 3 秒内自动完成；也可按快捷键 U 手动运行 SM 下发 LID 与转发表`, [d.id]);
       } else if (d.lid > 0 && d.lid !== 0xffff) {
         const arr = lidOwners.get(d.lid) ?? [];
         arr.push(d);

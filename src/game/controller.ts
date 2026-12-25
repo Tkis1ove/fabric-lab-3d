@@ -247,6 +247,7 @@ export class GameController implements IGameController {
     pendingConnectSourceId: null, pendingLinkMedium: 'auto', focusHostId: null, chasePacketId: null,
   };
   private linkSpec: { speedGbps?: number; lanes?: number; pcieGen?: 4 | 5 | 6 | 7 } = {};
+  private linkSpecSpeedExplicit = false;
   private explodeState: UiSnapshot['explode'] = { deviceId: null, open: false, amount: 0, partKey: null };
 
   private undoStack: string[] = [];
@@ -537,6 +538,14 @@ export class GameController implements IGameController {
   }
 
   private readMetric(metric: ConditionMetric): { value: number; hasData: boolean } {
+    // Pure live topology quantities reflect current hardware immediately (never stuck at 待验收 after user edits links)
+    if (metric === 'val.gpuCount') return { value: this.topologySummary.gpuCount, hasData: true };
+    if (metric === 'val.costCredits') return { value: this.topologySummary.costCredits, hasData: true };
+    if (metric === 'val.unhealthyLinks') return { value: this.countUnhealthyLinks(), hasData: true };
+    if (metric === 'val.oversubscriptionWorst') {
+      const w = this.topologySummary.oversubscriptionWorst;
+      return { value: Number.isFinite(w) ? w : 0, hasData: true };
+    }
     const p = this.topology.policy;
     if (metric.startsWith('policy.')) {
       switch (metric) {
@@ -584,14 +593,10 @@ export class GameController implements IGameController {
     const liveMetrics = this.validation.active ? this.engine.getValidationMetrics() : null;
     if (key) {
       if (liveMetrics) {
-        if (metric === 'val.costCredits') return { value: this.topologySummary.costCredits, hasData: true };
-        if (metric === 'val.gpuCount') return { value: this.topologySummary.gpuCount, hasData: true };
-        if (metric === 'val.unhealthyLinks') return { value: this.countUnhealthyLinks(), hasData: true };
         const v = liveMetrics[key];
         return { value: typeof v === 'number' && Number.isFinite(v) ? v : 0, hasData: true };
       }
       if (this.lastValidationMetrics) {
-        if (metric === 'val.costCredits') return { value: this.lastValidationMetrics[key] ?? this.topologySummary.costCredits, hasData: true };
         const v = this.lastValidationMetrics[key];
         return { value: typeof v === 'number' ? v : 0, hasData: true };
       }
@@ -691,7 +696,7 @@ export class GameController implements IGameController {
     const def = this.activeMissionDef();
     this.resultModal = {
       outcome: 'failure',
-      title: `验收未达标 · ${def?.title ?? ''}`,
+      title: `验收未达标 · ${stripMissionOrdinal(def?.title ?? '')}`,
       subtitle: reason,
       score: 0, stars: 0,
       lessons: (def?.hints ?? []).slice(0, 2),
@@ -817,6 +822,8 @@ export class GameController implements IGameController {
         this.engine.injectFault({ linkId: link.id }, 'half');
         this.everFaultSeen = true;
       }
+      // Do not leak exact injected link names into bottom event log before the player runs a scan
+      this.engine.clearEvents();
     }
 
     this.engine.stopAllTraffic();
@@ -1060,11 +1067,21 @@ export class GameController implements IGameController {
     }
 
     if (startError) {
-      this.topology.policy.incast = this.validationSaved.incast;
-      this.topology.policy.backgroundLoad = this.validationSaved.backgroundLoad;
+      if (this.validationSaved) {
+        this.topology.policy.incast = this.validationSaved.incast;
+        this.topology.policy.backgroundLoad = this.validationSaved.backgroundLoad;
+        this.timeScale = this.validationSaved.timeScale;
+        this.simPaused = this.validationSaved.simPaused;
+      }
       this.validationSaved = null;
-      this.audio.sfx('error');
-      this.pushToast(`验收场景无法启动：${startError}`, 'error');
+      this.engine.stopAllTraffic();
+      const extNetLinks = this.topology.links.filter((l) => (l.medium === 'ib' || l.medium === 'eth') && l.layer !== 'internal');
+      let reason = startError;
+      if (extNetLinks.length === 0 && def.id !== 'm1-pcie-p2p') {
+        reason = `物理骨干未搭建：当前拓扑没有跨机外部链路/交换机（外部网络链路数 = 0），各节点物理上未互联。请先在「搭建 → 骨干拓扑一键构建」生成 Leaf-Spine 骨干，或手动连接交换机后再验收。（这不是单纯运行 SM 能解决的问题：没有物理外部连线时，按 U 运行 SM 也无法让机器跨机互通。）`;
+      }
+      this.missionRuntime.objectives = this.evaluateObjectives();
+      this.triggerFailure(`验收场景无法启动：${reason}`, this.missionRuntime.objectives);
       return;
     }
 
@@ -1145,6 +1162,51 @@ export class GameController implements IGameController {
 
   setLinkSpec = (spec: Partial<{ speedGbps: number; lanes: number; pcieGen: 4 | 5 | 6 | 7 }>): void => {
     Object.assign(this.linkSpec, spec);
+    if (spec.speedGbps !== undefined && Number.isFinite(spec.speedGbps) && spec.speedGbps > 0) this.linkSpecSpeedExplicit = true;
+  };
+
+  clearLinkSpeedOverride = (): void => {
+    this.linkSpecSpeedExplicit = false;
+    delete this.linkSpec.speedGbps;
+  };
+
+  /** Convert mismatched ib/eth links and their switch endpoints to the current policy fabric without touching other links. */
+  fixAllFabricMismatches = (): number => {
+    const targetMedium: LinkMedium = this.topology.policy.fabric === 'ib' ? 'ib' : 'eth';
+    const badLinks = this.topology.links.filter((l) => (l.medium === 'ib' || l.medium === 'eth') && l.medium !== targetMedium);
+    if (badLinks.length === 0) return 0;
+    for (const l of badLinks) {
+      l.medium = targetMedium;
+      l.mtuBytes = targetMedium === 'ib' ? 4096 : 9000;
+      for (const id of [l.a, l.b]) {
+        const d = this.topology.devices.find((dev) => dev.id === id);
+        if (!d) continue;
+        if (targetMedium === 'eth' && d.kind === 'ibLeaf') { d.kind = 'ethLeaf'; d.lid = 0; }
+        else if (targetMedium === 'eth' && d.kind === 'ibSpine') { d.kind = 'ethSpine'; d.lid = 0; }
+        else if (targetMedium === 'ib' && d.kind === 'ethLeaf') { d.kind = 'ibLeaf'; }
+        else if (targetMedium === 'ib' && d.kind === 'ethSpine') { d.kind = 'ibSpine'; }
+      }
+    }
+    this.afterStructureEdit();
+    if (targetMedium === 'ib') this.runSmSweep();
+    this.bumpTopologyMeta();
+    this.emit();
+    return badLinks.length;
+  };
+
+  /** Update an existing link's nominal speedGbps in place (keeps traffic running, selection and undo stack intact). */
+  updateLinkSpeed = (linkId: string, speedGbps: number): boolean => {
+    if (!Number.isFinite(speedGbps) || speedGbps <= 0 || speedGbps > 3200) return false;
+    const link = this.topology.links.find((l) => l.id === linkId);
+    if (!link) return false;
+    const next = Math.round(speedGbps);
+    if (link.speedGbps === next) return true;
+    this.pushUndo();
+    link.speedGbps = next;
+    this.bumpTopologyMeta();
+    this.audio.sfx('ui');
+    this.emit();
+    return true;
   };
 
   addDevice = (kind: DeviceKind, opts?: { hostId?: string | null; fabric?: FabricKind }): string => {
@@ -1299,8 +1361,11 @@ export class GameController implements IGameController {
     const lanes = opts?.lanes ?? this.linkSpec.lanes ?? (medium === 'pcie' ? 16 : medium === 'nvlink' ? 4 : 1);
     const gtPerLane = gen === 4 ? 16 : gen === 5 ? 32 : gen === 6 ? 64 : 128;
     const pcieRaw = Math.round(gtPerLane * lanes);
-    const speedGbps = opts?.speedGbps ?? this.linkSpec.speedGbps ?? derivedSpeed
-      ?? (medium === 'pcie' ? pcieRaw : medium === 'nvlink' ? lanes * (gen >= 5 ? 400 : 200) : medium === 'smp' ? 512 : 400);
+    const speedGbps = opts?.speedGbps ?? (
+      medium === 'ib' || medium === 'eth'
+        ? ((this.linkSpecSpeedExplicit && this.linkSpec.speedGbps ? this.linkSpec.speedGbps : undefined) ?? derivedSpeed ?? 400)
+        : (this.linkSpec.speedGbps ?? derivedSpeed ?? (medium === 'nvlink' ? lanes * (gen >= 5 ? 400 : 200) : medium === 'smp' ? 512 : pcieRaw))
+    );
 
     const bothExternal = topo.isExternalSwitch(a.kind) && topo.isExternalSwitch(b.kind);
     const nicSwitch = (a.kind === 'nic' && topo.isExternalSwitch(b.kind)) || (b.kind === 'nic' && topo.isExternalSwitch(a.kind));
@@ -2013,7 +2078,7 @@ export class GameController implements IGameController {
         this.emit();
       } else if (this.selection.pendingConnectSourceId === id) {
         this.selection.pendingConnectSourceId = null;
-        this.pushToast('已取消本次连线源选择', 'info');
+        this.pushToast('已取消连线源（不允许自连：请点另一台目标设备 B，或按 Esc 退出连线）', 'info');
         this.emit();
       } else {
         const from = this.selection.pendingConnectSourceId;

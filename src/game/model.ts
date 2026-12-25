@@ -541,7 +541,7 @@ export type ConditionMetric =
   | 'val.jainFairness' | 'val.mmr' | 'val.victimFairSharePct' | 'val.pfcPausePerSimSec' | 'val.cnpPerSimSec'
   | 'val.maxQueueMb' | 'val.retransPct' | 'val.algbwGBs' | 'val.busbwGBs' | 'val.wireGBs' | 'val.wireReductionRatio'
   | 'val.stepTimeMs' | 'val.smOccupancyPct' | 'val.slowestRankRatio' | 'val.costCredits' | 'val.gpuCount'
-  | 'val.unhealthyLinks' | 'val.crossLeafTrafficRatio' | 'val.p2pGoodputGBs'
+  | 'val.unhealthyLinks' | 'val.crossLeafTrafficRatio' | 'val.p2pGoodputGBs' | 'val.oversubscriptionWorst'
   | 'flag.smSweepDone' | 'flag.oobDone' | 'flag.qpBothRts' | 'flag.verbsCleanWriteImm' | 'flag.verbsSawRnr'
   | 'flag.verbsSawAccessErr' | 'flag.verbsRecoveredFromErr' | 'flag.inspectedHeader' | 'flag.diagScanned'
   | 'flag.faultsFixed' | 'flag.usedGdr' | 'flag.usedP2p' | 'flag.usedNvlsOrSharp';

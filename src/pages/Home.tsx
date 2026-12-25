@@ -290,6 +290,12 @@ export default function Home() {
                   <TerminalDrawer />
                   <TutorialOverlay />
                 </div>
+                {!inTitle && snapshot.phase === 'playing' && snapshot.selection.pendingConnectSourceId && (
+                  <div style={{ position: 'fixed', top: 58, left: 318, zIndex: 60, display: 'flex', alignItems: 'center', gap: 10, padding: '7px 12px', borderRadius: 999, background: 'rgba(8, 22, 38, 0.96)', border: '1px solid rgba(56,189,248,0.6)', boxShadow: '0 6px 24px rgba(0,0,0,0.4)', fontSize: 12, color: '#e2f5ff', pointerEvents: 'auto' }}>
+                    <span>正在连线：源 = <strong style={{ color: '#7dd3fc' }}>{snapshot.topology.devices.find((d) => d.id === snapshot.selection.pendingConnectSourceId)?.label || '已选设备'}</strong> → 点目标设备 B（Esc 取消）</span>
+                    <button type="button" className="fl-btn fl-btn--tiny fl-btn--secondary" onClick={() => controller?.clearSelection()}>取消连线</button>
+                  </div>
+                )}
               </>
             )}
 

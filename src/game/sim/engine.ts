@@ -1250,6 +1250,16 @@ export class SimEngine implements ISimEngine {
       const sameHost = !!a && !!b && a.hostId !== null && a.hostId === b.hostId;
       const needsNetwork = !sameHost && purpose !== 'sm' && purpose !== 'mgmt' && purpose !== 'tcp';
       if (needsNetwork) {
+        const hasExtNet = this.topology.links.some((l) => (l.medium === 'ib' || l.medium === 'eth') && l.layer !== 'internal');
+        if (!hasExtNet) {
+          return {
+            ok: false, deviceIds: [], linkIds: [], kind: 'rdma', nicIds: [],
+            error: '两端服务器之间没有任何跨机外部物理链路（外部网络链路数 = 0）：请先在「搭建」页生成或手动连接交换机骨干，运行 SM 无法让物理未互联的机器互通',
+            explanation: 'IB 转发同时需要物理链路和 LFT；当前缺少跨机物理连线，优先检查布线而非 SM。',
+            traversesHostBridge: false, crossesNuma: false, hostDramBytesFactor: 0,
+            effectiveCapGbps: 0, baseLatencyUs: 0,
+          };
+        }
         return {
           ok: false, deviceIds: [], linkIds: [], kind: 'rdma', nicIds: [],
           error: this.smRunning
@@ -2730,7 +2740,8 @@ export class SimEngine implements ISimEngine {
       if (extra.length > 0) subPaths = p.routing === 'ecmp' && p.qpPerConn <= 1 ? extra.slice(0, 1) : extra.slice(0, p.routing === 'ecmp' ? Math.min(p.qpPerConn, 4) : extra.length);
     }
     if (subPaths.length === 0) {
-      const smHint = p.fabric === 'ib' && !this.smReady ? ' IB 子网 SM 未同步，请先运行 SM（U / opensm）。' : ' 可能存在断链故障、缺少叶/脊交换机连线或跨介质制式不匹配（例如 IB 链路与以太网交换机混接）。';
+      const hasExtNetL = this.topology.links.some((l) => l.medium === 'ib' || l.medium === 'eth');
+      const smHint = !hasExtNetL ? ' 两端之间没有任何跨机外部物理链路，请先在「搭建」页生成/连接交换机骨干（单纯运行 SM 无法跨机互通）。' : (p.fabric === 'ib' && !this.smReady ? ' IB 子网 SM 未同步，请先运行 SM（快捷键 U 或点路由面板「运行 Subnet Manager」）。' : ' 可能存在断链故障、缺少叶/脊交换机连线或跨介质制式不匹配（例如 IB 链路与以太网交换机混接）。');
       return { ok: false, message: `源网络端点 ${this.deviceMap.get(netSrcId)?.label} 与目的端点 ${this.deviceMap.get(netDstId)?.label} 之间网络不可达（${route.error || '无物理路由'}）。${smHint}` };
     }
 
@@ -5165,7 +5176,7 @@ export class SimEngine implements ISimEngine {
           ? (g.retransBytesActual / (g.retransBytesActual + g.bytesDeliveredLogical)) * 100 : 0;
         if (retransPct > 5) statusText = `重传较高（GBN/丢包 ${retransPct.toFixed(0)}%）· ${fmtNum(g.measuredGbps, 1)} Gb/s`;
         else if (g.localOnly) statusText = `${g.pcieDirect ? '直接 P2P' : g.hostDramFactor > 0 ? 'Host DRAM staging' : 'RC/桥接 P2P'} · ${fmtNum(g.measuredGbps, 1)} Gb/s`;
-        else statusText = `${g.gdrDirectEffective ? 'GDR 直通' : 'DRAM staging'} · ${fmtNum(g.measuredGbps, 1)} Gb/s` + (g.sprayMode ? ' · Spray' : '');
+        else { const gpuInvolved = this.deviceMap.get(g.srcId)?.kind === 'gpu' || this.deviceMap.get(g.dstId)?.kind === 'gpu'; statusText = `${g.gdrDirectEffective ? (gpuInvolved ? 'GDR 直通' : '跨机 RDMA') : 'DRAM staging'} · ${fmtNum(g.measuredGbps, 1)} Gb/s` + (g.sprayMode ? ' · Spray' : ''); }
       }
       let progress = 1;
       if (g.status === 'active') {

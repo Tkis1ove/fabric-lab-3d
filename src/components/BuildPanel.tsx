@@ -79,7 +79,7 @@ export default function BuildPanel() {
   const [pcieGen, setPcieGen] = useState<4 | 5 | 6 | 7>(5)
   const [targetHost, setTargetHost] = useState('__auto__')
   const [pattern, setPattern] = useState<TopologyPattern>('rail-clos')
-  const [oversub, setOversub] = useState(1)
+  const [oversub, setOversub] = useState(2)
   const [fabricSpeed, setFabricSpeed] = useState(400)
   const [leafRadix, setLeafRadix] = useState('')
   const [fabricMsg, setFabricMsg] = useState<{ ok: boolean; text: string } | null>(null)
@@ -116,15 +116,18 @@ export default function BuildPanel() {
   const setSpecGen = (gen: 4 | 5 | 6 | 7) => {
     const raw = pcieRawGbpsPerLane(gen) * lanes
     setPcieGen(gen)
-    setSpeedGbps(raw)
-    controller.setLinkSpec({ pcieGen: gen, speedGbps: raw })
+    // PCIe Gen chips apply ONLY to PCIe links — never overwrite network link speed templates with PCIe GT/s values
+    controller.setLinkSpec({ pcieGen: gen })
+    controller.clearLinkSpeedOverride()
+    if (mediumValue === 'pcie') setSpeedGbps(raw)
   }
 
   const setSpecLanes = (nextLanes: number) => {
     const raw = pcieRawGbpsPerLane(pcieGen) * nextLanes
     setLanes(nextLanes)
-    setSpeedGbps(raw)
-    controller.setLinkSpec({ lanes: nextLanes, speedGbps: raw })
+    controller.setLinkSpec({ lanes: nextLanes })
+    controller.clearLinkSpeedOverride()
+    if (mediumValue === 'pcie') setSpeedGbps(raw)
   }
 
   const addPaletteDevice = (kind: DeviceKind, internal: boolean) => {
@@ -210,13 +213,22 @@ export default function BuildPanel() {
           })}
         </div>
         <p className="fl-note-text">{modeTips[selection.interactionMode]}</p>
-        {selection.pendingConnectSourceId && (
-          <div className="fl-pending-connect">
-            <span>连线源：<strong>{topology.devices.find((d) => d.id === selection.pendingConnectSourceId)?.label || selection.pendingConnectSourceId}</strong></span>
-            <button type="button" className="fl-btn fl-btn--tiny" onClick={controller.clearSelection}><X size={12} /> 取消连线</button>
+        {/* Pending connect source is shown in a fixed top-center HUD chip (see Home.tsx) so it never scrolls off-screen */}
+
+        {selectedLink && (
+          <div style={{ marginBottom: 8, padding: 8, borderRadius: 6, border: '1px solid rgba(56,189,248,0.38)', background: 'rgba(56,189,248,0.08)' }}>
+            <label className="fl-field">
+              <span>当前选中链路速率 (Gb/s) · 即时生效</span>
+              <input type="number" min={1} step={50} value={selectedLink.speedGbps} onChange={(e) => { const v = Number(e.target.value); if (v > 0) controller.updateLinkSpeed(selectedLink.id, v) }} />
+            </label>
+            <div className="fl-chip-wrap fl-chip-wrap--tight" style={{ marginTop: 6 }}>
+              {[100, 200, 400, 800].map((s) => (
+                <button key={s} type="button" className={`fl-chip ${selectedLink.speedGbps === s ? 'is-active' : ''}`} onClick={() => controller.updateLinkSpeed(selectedLink.id, s)}>{s}G</button>
+              ))}
+            </div>
+            <p className="fl-note-text" style={{ marginTop: 4 }}>上方修改的是这条已有链路本身；下方「新连线默认速率」只作用于之后新建的线。</p>
           </div>
         )}
-
         <div className="fl-form-grid fl-form-grid--2">
           <label className="fl-field">
             <span>连线介质识别</span>
@@ -230,7 +242,7 @@ export default function BuildPanel() {
             </select>
           </label>
           <label className="fl-field">
-            <span>链路速率 (Gb/s)</span>
+            <span>新连线默认速率 (Gb/s)</span>
             <input type="number" min={1} step={50} value={speedGbps} onChange={(e) => setSpecSpeed(Number(e.target.value))} />
           </label>
         </div>
@@ -253,7 +265,7 @@ export default function BuildPanel() {
         </div>
       </section>
 
-      <FoldCard title="设备调色板" subtitle="点击立即添加到拓扑 · 之后可拖动位置" defaultOpen>
+      <FoldCard title="设备调色板" subtitle="点击立即添加到拓扑 · 切「移动」模式可拖动位置" defaultOpen>
         <label className="fl-field fl-field--mb">
           <span>目标机箱（机内组件归属）</span>
           <select value={targetHost} onChange={(e) => setTargetHost(e.target.value)}>
@@ -313,7 +325,7 @@ export default function BuildPanel() {
         </section>
       )}
 
-      <FoldCard title="骨干拓扑一键构建" subtitle="保留机内硬件，替换外部交换层" defaultOpen>
+      <div data-backbone-builder="true"><FoldCard title="骨干拓扑一键构建" subtitle="保留机内硬件，替换外部交换层" defaultOpen>
         <label className="fl-field fl-field--mb">
           <span>交换骨干模式</span>
           <select value={pattern} onChange={(e) => setPattern(e.target.value as TopologyPattern)}>
@@ -360,7 +372,7 @@ export default function BuildPanel() {
           <Sparkles size={14} /> 在当前服务器上生成 / 重建骨干
         </button>
         {fabricMsg && <InlineNotice tone={fabricMsg.ok ? 'success' : 'warn'}>{fabricMsg.text}</InlineNotice>}
-      </FoldCard>
+      </FoldCard></div>
 
       <section className="fl-card">
         <div className="fl-card-head"><strong>拓扑整理与视角</strong></div>
@@ -416,21 +428,34 @@ export default function BuildPanel() {
             {issues.map((issue) => {
               const clickable = Boolean(issue.linkIds?.length || issue.deviceIds?.length)
               return (
-                <button
-                  key={issue.id}
-                  type="button"
-                  className={`fl-issue-item fl-issue-item--${issue.severity}`}
-                  disabled={false}
-                  style={{ cursor: clickable ? 'pointer' : 'default' }}
-                  onClick={() => {
-                    if (issue.linkIds?.[0]) inspectLink(issue.linkIds[0])
-                    else if (issue.deviceIds?.[0]) inspectDevice(issue.deviceIds[0])
-                  }}
-                  title={`${issue.code}${clickable ? ' · 点击定位相关设备/链路' : ''}`}
-                >
-                  <span className="fl-issue-code">{issue.severity.toUpperCase()}</span>
-                  <span>{issue.message}</span>
-                </button>
+                <div key={issue.id}>
+                  <button
+                    type="button"
+                    className={`fl-issue-item fl-issue-item--${issue.severity}`}
+                    disabled={false}
+                    style={{ cursor: clickable ? 'pointer' : 'default', width: '100%' }}
+                    onClick={() => {
+                      if (issue.linkIds?.[0]) inspectLink(issue.linkIds[0])
+                      else if (issue.deviceIds?.[0]) inspectDevice(issue.deviceIds[0])
+                    }}
+                    title={`${issue.code}${clickable ? ' · 点击定位相关设备/链路' : ''}`}
+                  >
+                    <span className="fl-issue-code">{issue.severity.toUpperCase()}</span>
+                    <span>{issue.message}</span>
+                  </button>
+                  {issue.code === 'fabric-medium-mismatch' && (
+                    <button type="button" className="fl-btn fl-btn--tiny fl-btn--primary fl-btn--block" style={{ marginTop: 4 }}
+                      onClick={() => controller.fixAllFabricMismatches()}>
+                      一键把不匹配的线缆与交换机统一为当前网络制式
+                    </button>
+                  )}
+                  {issue.code === 'lid-unassigned' && (
+                    <button type="button" className="fl-btn fl-btn--tiny fl-btn--secondary fl-btn--block" style={{ marginTop: 4 }}
+                      onClick={controller.runSmSweep}>
+                      立即运行 SM 扫描下发 LID（快捷键 U）
+                    </button>
+                  )}
+                </div>
               )
             })}
             {snapshot.topologyIssues.length > 4 && (

@@ -50,7 +50,7 @@ function renderCodeSpans(chunk: string, keyBase: string): ReactNode[] {
 }
 
 /** Render inline Markdown (**bold**, `code`, including backticks nested inside bold) without dangerouslySetInnerHTML. */
-function renderInlineMd(text: string, keyPrefix: string): ReactNode {
+export function renderInlineMd(text: string, keyPrefix: string): ReactNode {
   if (!text) return null
   const nodes: ReactNode[] = []
   const boldRe = /\*\*([\s\S]+?)\*\*/g
@@ -156,7 +156,7 @@ function DiagnosisCard() {
 }
 
 export default function MissionPanel() {
-  const { controller, snapshot, openLeft } = useUi()
+  const { controller, snapshot, openLeft, openRight } = useUi()
   const [hints, setHints] = useState<string[]>([])
   const hintText = hints[hints.length - 1] ?? ''
   const scrollTimersRef = useRef<number[]>([])
@@ -236,6 +236,17 @@ export default function MissionPanel() {
     }, 650)
     scrollTimersRef.current.push(t1, t2)
   }
+
+  const openBackboneBuilder = () => {
+    openLeft('build')
+    const t = window.setTimeout(() => {
+      document.querySelector('[data-backbone-builder]')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    }, 150)
+    scrollTimersRef.current.push(t)
+  }
+
+  const isDiagnosisMission = missionId === 'm6-fail-slow' || missionDef.objectives.some((o) => o.metric === 'flag.diagScanned')
+  const abnormalLinks = snapshot.topology.links.filter((l) => l.status !== 'up' || l.health < 0.99 || (l.ber ?? 0) > 1e-6)
 
   return (
     <div className="fl-stack">
@@ -328,15 +339,60 @@ export default function MissionPanel() {
         </div>
       </section>
 
-      {showPolicyShortcut && (
+      {isDiagnosisMission && (
+        <section className="fl-card" style={{ borderColor: 'rgba(56, 242, 210, 0.4)' }} data-testid="diagnosis-quick-card">
+          <div className="fl-card-head"><strong>故障定位与链路修复</strong><ScanLine size={14} /></div>
+          <p className="fl-note-text" style={{ margin: '4px 0 8px' }}>① 点下方按钮完成扫描（点亮里程碑）→ ② 点黄色异常链路 chip 打开检查器 → ③ 点顶部主色「立即恢复健康」按钮。</p>
+          <button type="button" className="fl-btn fl-btn--primary fl-btn--block" onClick={controller.runDiagnosticScan}>
+            <ScanLine size={13} /> 运行诊断扫描定位故障链路
+          </button>
+          {snapshot.diagnosisProgress > 0 && snapshot.diagnosisProgress < 1 && (
+            <div className="fl-mini-progress" style={{ marginTop: 6 }}><span style={{ width: `${snapshot.diagnosisProgress * 100}%` }} /></div>
+          )}
+          {abnormalLinks.length > 0 ? (
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 8 }}>
+              {abnormalLinks.map((l) => {
+                const la = snapshot.topology.devices.find((d) => d.id === l.a)?.label || l.a
+                const lb = snapshot.topology.devices.find((d) => d.id === l.b)?.label || l.b
+                return (
+                  <button key={l.id} type="button" className="fl-btn fl-btn--tiny fl-btn--secondary" style={{ borderColor: 'rgba(251,191,36,0.6)', color: '#fcd34d' }}
+                    onClick={() => { controller.selectLink(l.id); openRight('inspect'); }}
+                    title={`打开 ${la} ↔ ${lb} 链路检查器并恢复健康`}>
+                    ⚠ {la} ↔ {lb}（health {Math.round(l.health * 100)}%）
+                  </button>
+                )
+              })}
+            </div>
+          ) : (
+            <InlineNotice tone="success"><span style={{ fontSize: 11 }}>当前异常链路数 = 0（所有链路 health 与状态正常）。</span></InlineNotice>
+          )}
+          {snapshot.diagnosisReport && (
+            <pre className="fl-report-box" style={{ maxHeight: 200, overflowY: 'auto', marginTop: 8, fontSize: 10.5, whiteSpace: 'pre-wrap' }}>{snapshot.diagnosisReport}</pre>
+          )}
+        </section>
+      )}
+
+      {missionId === 'm8-diy-architect' && (
+        <button
+          type="button"
+          className="fl-btn fl-btn--secondary fl-btn--block"
+          style={{ fontWeight: 600, borderColor: 'rgba(56, 242, 208, 0.45)', background: 'rgba(56, 242, 208, 0.10)', color: '#a7f3d0' }}
+          onClick={openBackboneBuilder}
+          title="切换到搭建页并滚到「骨干拓扑一键构建」卡片"
+        >
+          <Sliders size={14} /> 去搭建页一键生成骨干
+        </button>
+      )}
+
+      {showPolicyShortcut && missionId !== 'm8-diy-architect' && (
         <button
           type="button"
           className="fl-btn fl-btn--secondary fl-btn--block"
           style={{ fontWeight: 600, borderColor: 'rgba(56, 242, 208, 0.45)', background: 'rgba(56, 242, 208, 0.10)', color: '#a7f3d0' }}
           onClick={openPolicyPanel}
-          title="切换到流量页并展开 PFC / ECN / DCQCN 拥塞控制参数面板"
+          title={missionId === 'm5-ecmp-entropy' ? '展开路由模式、QP 数与 Hash Seed 参数区域' : '切换到流量页并展开 PFC / ECN / DCQCN 拥塞控制参数面板'}
         >
-          <Sliders size={14} /> 打开 PFC / ECN / DCQCN 参数面板
+          <Sliders size={14} /> {missionId === 'm5-ecmp-entropy' ? '打开路由与 ECMP / QP 熵设置' : '打开 PFC / ECN / DCQCN 参数面板'}
         </button>
       )}
 

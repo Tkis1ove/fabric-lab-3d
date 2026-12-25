@@ -193,6 +193,9 @@ export interface IGameController {
   setInteractionMode: (mode: InteractionMode) => void;
   setPendingLinkMedium: (medium: LinkMedium | 'auto') => void;
   setLinkSpec: (spec: Partial<{ speedGbps: number; lanes: number; pcieGen: 4 | 5 | 6 | 7 }>) => void;
+  clearLinkSpeedOverride: () => void;
+  updateLinkSpeed: (linkId: string, speedGbps: number) => boolean;
+  fixAllFabricMismatches: () => number;
   addDevice: (kind: DeviceKind, opts?: { hostId?: string | null; fabric?: FabricKind }) => string;
   connectDevices: (
     aId: string,

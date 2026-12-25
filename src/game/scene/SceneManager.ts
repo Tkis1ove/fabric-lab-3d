@@ -521,6 +521,9 @@ export class SceneManager implements ISceneManager {
   private dropRingGeo: THREE.BufferGeometry;
   private dragLine: THREE.Line;
   private dragLineGeo: THREE.BufferGeometry;
+  private connectPreviewLine!: THREE.Line;
+  private connectPreviewGeo!: THREE.BufferGeometry;
+  private connectPreviewMat!: THREE.LineBasicMaterial;
 
   // DOM overlays
   private labelOverlay: LabelOverlay;
@@ -951,6 +954,17 @@ export class SceneManager implements ISceneManager {
     this.dragLine.visible = false;
     this.dragLine.frustumCulled = false;
     this.scene.add(this.dragLine);
+
+    // A -> cursor preview line while selecting a connection target
+    this.connectPreviewGeo = new THREE.BufferGeometry();
+    this.connectPreviewGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(6), 3));
+    this.connectPreviewMat = new THREE.LineBasicMaterial({ color: 0x38f2d0, transparent: true, opacity: 0.95, toneMapped: false });
+    this.sharedGeos.push(this.connectPreviewGeo);
+    this.sharedMats.push(this.connectPreviewMat);
+    this.connectPreviewLine = new THREE.Line(this.connectPreviewGeo, this.connectPreviewMat);
+    this.connectPreviewLine.visible = false;
+    this.connectPreviewLine.frustumCulled = false;
+    this.scene.add(this.connectPreviewLine);
 
     // DOM overlays (labels pool of 48 + tooltip)
     this.labelOverlay = new LabelOverlay(this.parentEl, this.canvas);
@@ -2772,6 +2786,7 @@ export class SceneManager implements ISceneManager {
     this.updateDeviceInstances(simState, ui);
     this.prepareFlowColorMaps(simState, ui);
     this.updateFlowTrails(dt, simState, ui);
+    this.updateConnectPreviewLine(ui);
     this.updateLinkFlows(simState, ui);
     this.updateCableColors(simState, ui);
     this.updateTokens(simState, ui);
@@ -3569,6 +3584,36 @@ export class SceneManager implements ISceneManager {
 
   getHeroParticleTelemetry(): HeroParticleTelemetry | null {
     return this.heroTelemetry;
+  }
+
+  private updateConnectPreviewLine(ui: SceneUiState): void {
+    if (!this.connectPreviewLine) return;
+    const srcId = ui.pendingConnectSourceId;
+    if (!srcId || ui.interactionMode !== 'connect' || this.dragDeviceId !== null) {
+      this.connectPreviewLine.visible = false;
+      return;
+    }
+    const srcRt = this.deviceRtMap.get(srcId);
+    if (!srcRt) { this.connectPreviewLine.visible = false; return; }
+    const y0 = srcRt.pos.y + Math.max(0.9, srcRt.labelY * 0.55);
+    let ex = srcRt.pos.x, ey = y0, ez = srcRt.pos.z;
+    let overTarget = false;
+    const hovRt = this.hoverDeviceId && this.hoverDeviceId !== srcId ? this.deviceRtMap.get(this.hoverDeviceId) : undefined;
+    if (hovRt) {
+      ex = hovRt.pos.x; ey = hovRt.pos.y + Math.max(0.9, hovRt.labelY * 0.55); ez = hovRt.pos.z;
+      overTarget = true;
+    } else {
+      this.raycaster.setFromCamera(this.pointerNdc, this.camera);
+      const hitPt = this.raycaster.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 1, 0), -y0), _v2);
+      if (hitPt && Number.isFinite(hitPt.x) && Number.isFinite(hitPt.z)) { ex = hitPt.x; ey = y0; ez = hitPt.z; }
+    }
+    const attr = this.connectPreviewGeo.getAttribute('position') as THREE.BufferAttribute;
+    const arr = attr.array as Float32Array;
+    arr[0] = srcRt.pos.x; arr[1] = y0; arr[2] = srcRt.pos.z;
+    arr[3] = ex; arr[4] = ey; arr[5] = ez;
+    attr.needsUpdate = true;
+    this.connectPreviewMat.color.set(overTarget ? '#4ade80' : '#38f2d0');
+    this.connectPreviewLine.visible = true;
   }
 
   private computeFlowStyle(

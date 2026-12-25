@@ -208,7 +208,7 @@ export default function TrafficPanel() {
             </button>
           ) : (
             <div className="fl-flow-color-note">
-              光带与飞行数据块同色 = 同一条流 · 不同流向/流各占平行车道 · 未命中的背景链路自动调暗
+              每条流画一条连续同色轨迹，数据块沿轨迹飞行 · 优先显示手动发起的流（最多 12 条），其余流可用准星单流聚焦 · 常规 ACK/信用包默认隐藏（可在「图层」开启）
             </div>
           )}
           {snapshot.soloFlowId && (

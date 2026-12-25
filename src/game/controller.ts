@@ -233,7 +233,7 @@ export class GameController implements IGameController {
   private timeScale = 1;
   private quality: Quality = 'high';
   private layerVisibility: LayerVisibility = {
-    links: true, labels: true, packets: true, chassisRoof: true, queues: true, flowRibbons: true, internals: true,
+    links: true, labels: true, packets: true, feedbackPackets: false, chassisRoof: true, queues: true, flowRibbons: true, internals: true,
   };
   private heatmapMode: UiSnapshot['heatmapMode'] = 'flow';
   private soloFlowId: string | null = null;

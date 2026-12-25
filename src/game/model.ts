@@ -664,6 +664,7 @@ export interface LayerVisibility {
   links: boolean;
   labels: boolean;
   packets: boolean;
+  feedbackPackets: boolean; // 常规 ACK / FCP 信用回包（默认 false 隐藏防噪，PFC/CNP/SM 不受其影响）
   chassisRoof: boolean;
   queues: boolean;
   flowRibbons: boolean;

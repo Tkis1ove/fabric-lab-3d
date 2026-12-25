@@ -180,8 +180,8 @@ buildPacketHeader(input: PacketHeaderInput): HeaderExplanation
 ### F. 流量颜色与图例约定（按流着色）
 
 - **业务数据流按流分色**：仿真分组 `FlowGroup.color` 是纯展示属性（**严禁在仿真逻辑里读 `.color` 做业务判断**），新流通过 `nextFlowPaletteColor()` 选取当前活跃流中用得最少的调色盘色，保证并发点对点流颜色不同；`SimEngine.getRenderState().flowVisuals` 每约 0.2s（或增删流量强制刷新时）向 3D 层输出活跃流的颜色与有序 `pathLinkIds`。
-- **3D 渲染分工**（`SceneManager.ts`）：`prepareFlowColorMaps` 每帧从 `flowVisuals` 构建流向映射（AB / BA 方向按有序链路序列的相邻共享端点推导）与 `flowId → THREE.Color` 映射；`computeFlowStyle` 在 `heatmapMode === 'flow'`（默认）下给有流的光带着对应流色、空闲链路调暗，而 `updateTokens` 给数据块染所属流的颜色（CE 标记包仍显示醒目橙色作为拥塞告警）。`soloFlowId` 非空时只渲染该流路径和该流数据块。
-- **协议控制反馈色保留**：PFC、FCP 信用、ACK、CNP、SMP 等控制包继续沿用固定协议语义色（青/绿/品红等），不要改成流色——用户需要靠它们一眼识别控制反馈流量。
+- **3D 渲染分工**（`SceneManager.ts`）：`heatmapMode === 'flow'`（默认）时隐藏旧的逐链路 `flowMesh` 叠加光带，改用 `updateFlowTrails` 为每条活跃流构建一条**端到端连续的 `TubeGeometry` 轨迹线**（最多 12 槽位池化复用，仅在流集合/路径引用变化时重建几何，`NormalBlending` 非发光叠加）；轨迹按依次经过的节点位置构建、共享链路按槽位横向偏移分道；飞行数据块在 `computeTokenWorldPos` 中通过 `segMap` 直接映射到所属流 `curve.getPoint(u)` 的轨迹中心上飞行，且只绘制在可见轨迹上的业务流数据包。链路 `heatmapMode !== 'flow'`（利用率/队列/PFC 等热力模式）才使用旧的 `flowMesh` 色阶光带。物理线缆在 `flow` 模式下统一染深灰蓝底色，避免彩色空闲线缆干扰流轨迹。
+- **控制反馈包与反馈层**：常规 ACK（`ack`）与 IB FCP 信用返还（`fcp`）数量极大，受 `layerVisibility.feedbackPackets` 开关控制（默认 `false` 隐藏，避免绿色碎块噪声）；`PFC`（`pfc`）、`CNP`（`cnp`）、`SM` 管理包不受该开关影响，保留固定协议语义色。`soloFlowId` 非空时只画这一条流的轨迹与它的数据包/反馈包。
 - **悬停指示器**：`hoverPool` 使用 48 段细圆环配合按 `footprint.x / footprint.z` 独立缩放的椭圆柔光（设备 accent 色，半透明叠加），**禁止**改回按 `max(footprint)` 画地面纯白大方框（长条形 PCIe 卡会画出超出卡宽数格的假白梁）。
 
 ### G. 新增设备外观或 3D 交互

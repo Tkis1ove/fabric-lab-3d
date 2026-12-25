@@ -355,6 +355,23 @@ export class SceneManager implements ISceneManager {
   private soloFlowHex: string | null = null;
   private flowColTmpMap = new Map<string, THREE.Color>();
   private flowLaneShiftMap = new Map<string, number>();
+
+  /* ===================== Continuous per-flow trail renderer (clean, non-additive) ===================== */
+  private flowTrailGroup!: THREE.Group;
+  private flowTrailPool: {
+    mesh: THREE.Mesh;
+    mat: THREE.MeshBasicMaterial;
+    curve: THREE.CatmullRomCurve3 | null;
+    segMap: Map<string, { u0: number; u1: number; ab: boolean }>;
+    flowId: string;
+    linkSeq: readonly string[] | null;
+    flowCount: number;
+    ox: number;
+    oz: number;
+    ownedGeo: THREE.BufferGeometry | null;
+  }[] = [];
+  private activeTrailsByFlowId = new Map<string, (typeof this.flowTrailPool)[number]>();
+  private emptyTrailGeo!: THREE.BufferGeometry;
   private explodeRoot!: THREE.Group;
   private explodeGuidesGeo!: THREE.BufferGeometry;
   private explodeGuides!: THREE.LineSegments;
@@ -771,6 +788,26 @@ export class SceneManager implements ISceneManager {
     this.hoverReticleMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.52, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false });
     this.sharedMats.push(this.hoverReticleMat);
     this.hoverPool = new InstPool(this.hoverGeo, this.hoverReticleMat, 8, this.fxGroup);
+
+    // Continuous per-flow trail pool (12 max trails, NormalBlending — never additive rainbow blow-out)
+    this.flowTrailGroup = new THREE.Group();
+    this.fxGroup.add(this.flowTrailGroup);
+    this.emptyTrailGeo = new THREE.BufferGeometry();
+    this.sharedGeos.push(this.emptyTrailGeo);
+    for (let i = 0; i < 12; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0x38bdf8, transparent: true, opacity: 0.9, depthWrite: false, toneMapped: false,
+      });
+      this.sharedMats.push(mat);
+      const mesh = new THREE.Mesh(this.emptyTrailGeo, mat);
+      mesh.visible = false;
+      mesh.frustumCulled = false;
+      mesh.renderOrder = 4;
+      this.flowTrailGroup.add(mesh);
+      this.flowTrailPool.push({
+        mesh, mat, curve: null, segMap: new Map(), flowId: '', linkSeq: null, flowCount: 0, ox: 0, oz: 0, ownedGeo: null,
+      });
+    }
     this.torusPool = new InstPool(this.torusGeo, this.glowBasicMat, 512, this.fxGroup);
     this.beaconPool = new InstPool(this.beaconGeo, this.glowBasicMat, BEACON_CAP, this.fxGroup);
     this.queuePool = new InstPool(this.queueGeo, this.queueMat, QUEUE_CAP, this.fxGroup);
@@ -923,6 +960,7 @@ export class SceneManager implements ISceneManager {
   private clearTopologyObjects(): void {
     if (this.dragDeviceId !== null) this.cancelDeviceDrag();
     if (this.explodeRoot) this.resetExplodeVisual();
+    this.resetFlowTrailsVisual();
 
     // Instanced device wrappers — dispose wrapper buffers only (geometry & material are shared!)
     for (const batch of this.batches.values()) {
@@ -2554,6 +2592,7 @@ export class SceneManager implements ISceneManager {
     this.beginPools();
     this.updateDeviceInstances(simState, ui);
     this.prepareFlowColorMaps(simState, ui);
+    this.updateFlowTrails(simState, ui);
     this.updateLinkFlows(simState, ui);
     this.updateCableColors(simState, ui);
     this.updateTokens(simState, ui);
@@ -2840,11 +2879,152 @@ export class SceneManager implements ISceneManager {
     if (cached !== undefined) return cached;
     let h = 0;
     for (let i = 0; i < flowId.length; i++) h = (h * 31 + flowId.charCodeAt(i)) | 0;
-    // 5 parallel flow tracks across the link width so concurrent flows never fly inside each other
     const shift = ((Math.abs(h) % 5) - 2) * 0.13;
     if (this.flowLaneShiftMap.size > 2048) this.flowLaneShiftMap.clear();
     this.flowLaneShiftMap.set(flowId, shift);
     return shift;
+  }
+
+  /* ===================== Continuous per-flow trails ===================== */
+
+  private resetFlowTrailsVisual(): void {
+    this.activeTrailsByFlowId.clear();
+    for (const s of this.flowTrailPool) {
+      s.mesh.visible = false;
+      s.curve = null;
+      s.flowId = '';
+      s.linkSeq = null;
+      s.segMap.clear();
+      if (s.ownedGeo) { s.ownedGeo.dispose(); s.ownedGeo = null; }
+      s.mesh.geometry = this.emptyTrailGeo;
+    }
+  }
+
+  private rebuildFlowTrailSlot(
+    s: (typeof this.flowTrailPool)[number],
+    fv: NonNullable<SimRenderState['flowVisuals']>[number],
+    slotIdx: number,
+    visCount: number,
+    solo: boolean,
+  ): void {
+    const srcRt = this.deviceRtMap.get(fv.srcId);
+    const dstRt = this.deviceRtMap.get(fv.dstId);
+    if (!srcRt || !dstRt) { s.mesh.visible = false; s.curve = null; return; }
+
+    const laneGap = 0.34;
+    const laneOffset = (slotIdx - (visCount - 1) / 2) * laneGap * (solo ? 0 : 1);
+    const dx = dstRt.pos.x - srcRt.pos.x;
+    const dz = dstRt.pos.z - srcRt.pos.z;
+    const lenXZ = Math.hypot(dx, dz) || 1;
+    const ox = (-dz / lenXZ) * laneOffset;
+    const oz = (dx / lenXZ) * laneOffset;
+    const liftY = 0.17;
+
+    const pts: THREE.Vector3[] = [];
+    const segEntries: { linkId: string; startIdx: number; ab: boolean }[] = [];
+    const pushPt = (x: number, y: number, z: number) => pts.push(new THREE.Vector3(x + ox, y + liftY, z + oz));
+
+    // Clean topology-style routing line through ordered node positions (no roller-coaster per-link sag)
+    const liftForRt = (nodeRt: DeviceRuntime, isEndpoint: boolean) => {
+      if (isEndpoint) return nodeRt.device.kind === 'nic' ? 0.45 : 0.55;
+      return nodeRt.isExternalSwitch ? 2.1 : 1.05; // hover neatly above switch housings / NIC cages
+    };
+    pushPt(srcRt.pos.x, srcRt.pos.y + liftForRt(srcRt, true) - liftY, srcRt.pos.z);
+    const links = fv.pathLinkIds;
+    let prevNodeId = fv.srcId;
+    let prevX = srcRt.pos.x, prevZ = srcRt.pos.z;
+
+    for (let i = 0; i < links.length; i++) {
+      const lr = this.linkRtMap.get(links[i]);
+      if (!lr) continue;
+      let ab: boolean;
+      if (lr.link.a === prevNodeId) ab = true;
+      else if (lr.link.b === prevNodeId) ab = false;
+      else {
+        const aP = lr.aRt.pos, bP = lr.bRt.pos;
+        ab = ((aP.x - prevX) ** 2 + (aP.z - prevZ) ** 2) <= ((bP.x - prevX) ** 2 + (bP.z - prevZ) ** 2);
+      }
+      const nextNodeRt = ab ? lr.bRt : lr.aRt;
+      const np = nextNodeRt.pos;
+      // Midpoint raised slightly keeps corners gentle without sagging to device bases
+      const mx = (prevX + np.x) * 0.5, mz = (prevZ + np.z) * 0.5;
+      const prevLiftAbs = i === 0 ? srcRt.pos.y + liftForRt(srcRt, true) : (lr.aRt.device.id === prevNodeId ? lr.aRt.pos.y + liftForRt(lr.aRt, false) : lr.bRt.pos.y + liftForRt(lr.bRt, false));
+      const nextLiftAbs = np.y + liftForRt(nextNodeRt, i === links.length - 1);
+      const startIdx = pts.length;
+      pushPt(mx, (prevLiftAbs + nextLiftAbs) * 0.5 + 0.35, mz);
+      pushPt(np.x, nextLiftAbs - liftY, np.z);
+      segEntries.push({ linkId: links[i], startIdx, ab });
+      prevNodeId = nextNodeRt.device.id;
+      prevX = np.x; prevZ = np.z;
+    }
+    pushPt(dstRt.pos.x, dstRt.pos.y + 0.5 - liftY, dstRt.pos.z);
+
+    const denom = Math.max(1, pts.length - 1);
+    const segMap = new Map<string, { u0: number; u1: number; ab: boolean }>();
+    for (const se of segEntries) {
+      segMap.set(se.linkId, {
+        u0: Math.max(0, Math.min(1, se.startIdx / denom)),
+        u1: Math.max(0, Math.min(1, (se.startIdx + 3) / denom)),
+        ab: se.ab,
+      });
+    }
+
+    const curve = new THREE.CatmullRomCurve3(pts, false, 'centripetal', 0.5);
+    const tubularSegs = Math.min(160, Math.max(32, pts.length * 3));
+    const radius = solo ? 0.082 : 0.058;
+    const geo = new THREE.TubeGeometry(curve, tubularSegs, radius, 6, false);
+
+    if (s.ownedGeo) s.ownedGeo.dispose();
+    s.ownedGeo = geo;
+    s.mesh.geometry = geo;
+    s.curve = curve;
+    s.segMap = segMap;
+    s.flowId = fv.id;
+    s.linkSeq = fv.pathLinkIds;
+    s.flowCount = visCount;
+    s.ox = ox; s.oz = oz;
+  }
+
+  private updateFlowTrails(simState: SimRenderState, ui: SceneUiState): void {
+    const enabled = ui.heatmapMode === 'flow' && ui.layerVisibility.flowRibbons && ui.layerVisibility.links;
+    if (!enabled) {
+      this.flowTrailGroup.visible = false;
+      this.activeTrailsByFlowId.clear();
+      return;
+    }
+    this.flowTrailGroup.visible = true;
+
+    const fvs = simState.flowVisuals || [];
+    // Prioritize user-initiated P2P / verbs / collective flows over auto background & incast floods
+    const prio = (k: string) => (k === 'p2p' || k === 'verbs' ? 0 : k === 'collective' ? 1 : k === 'background' ? 3 : 2);
+    const ordered = fvs
+      .map((f, idx) => ({ f, idx }))
+      .sort((a, b) => (prio(a.f.kind) - prio(b.f.kind)) || (a.idx - b.idx))
+      .map((x) => x.f);
+    const list = ui.soloFlowId ? fvs.filter((f) => f.id === ui.soloFlowId).slice(0, 1) : ordered.slice(0, 12);
+    const visCount = list.length;
+    this.activeTrailsByFlowId.clear();
+
+    for (let i = 0; i < this.flowTrailPool.length; i++) {
+      const s = this.flowTrailPool[i];
+      const fv = list[i];
+      if (!fv) {
+        s.mesh.visible = false;
+        s.curve = null;
+        s.flowId = '';
+        s.linkSeq = null;
+        continue;
+      }
+      const needBuild = s.flowId !== fv.id || s.linkSeq !== fv.pathLinkIds || s.flowCount !== visCount || !s.curve;
+      if (needBuild) {
+        this.rebuildFlowTrailSlot(s, fv, i, visCount, Boolean(ui.soloFlowId));
+      }
+      if (!s.curve) { s.mesh.visible = false; continue; }
+      if (s.mat.color.getHexString() !== fv.color.replace('#', '').toLowerCase()) s.mat.color.set(fv.color);
+      s.mat.opacity = ui.soloFlowId ? 0.96 : 0.88;
+      s.mesh.visible = true;
+      this.activeTrailsByFlowId.set(fv.id, s);
+    }
   }
 
   private computeFlowStyle(
@@ -2966,7 +3146,8 @@ export class SceneManager implements ISceneManager {
 
   private updateLinkFlows(simState: SimRenderState, ui: SceneUiState): void {
     if (!this.flowMesh) return;
-    this.flowMesh.visible = ui.layerVisibility.links && ui.layerVisibility.flowRibbons;
+    // Old per-link glow ribbons are only used for link metric heatmap modes; 'flow' uses continuous per-flow trails instead
+    this.flowMesh.visible = ui.layerVisibility.links && ui.layerVisibility.flowRibbons && ui.heatmapMode !== 'flow';
     this.flowBundle.uTime.value = this.visualTime;
     this.flowBundle.uFogDensity.value = this.scene.fog ? this.fogExp2.density : 0;
     if (!this.flowMesh.visible || !this.flowColorArr || !this.flowParamArr) return;
@@ -3037,7 +3218,12 @@ export class SceneManager implements ISceneManager {
     for (let idx = 0; idx < this.linkRuntimes.length; idx++) {
       const lr = this.linkRuntimes[idx];
       const link = lr.link;
-      _col.copy(cachedColor(MEDIUM_CABLE_HEX[link.medium]));
+      if (ui.heatmapMode === 'flow') {
+        // Neutral dark-slate physical cables in flow mode: saturation reserved strictly for data flows
+        _col.set('#2d3a4e');
+      } else {
+        _col.copy(cachedColor(MEDIUM_CABLE_HEX[link.medium]));
+      }
       if (link.status === 'down') {
         const blink = 0.5 + 0.5 * Math.sin(this.visualTime * 8 + idx);
         _col.setRGB(0.12 + 0.18 * blink, 0.015, 0.03);
@@ -3077,18 +3263,38 @@ export class SceneManager implements ISceneManager {
   private computeTokenWorldPos(t: SimRenderState['tokens'][number], outPos: THREE.Vector3, outTan: THREE.Vector3 | null): void {
     const lr = this.linkRtMap.get(t.linkId);
     const p = t.progress < 0 ? 0 : t.progress > 1 ? 1 : t.progress;
-    if (lr) {
-      const forward = t.fromId !== lr.link.b || t.toId === lr.link.b
+    const forward = lr
+      ? (t.fromId !== lr.link.b || t.toId === lr.link.b
         ? (t.fromId !== lr.link.a && t.toId === lr.link.a ? false : true)
-        : false;
+        : false)
+      : true;
+
+    // Continuous trail mode: flow tokens glide right down the center of their flow's colored trail curve
+    const trail = t.flowId ? this.activeTrailsByFlowId.get(t.flowId) : undefined;
+    if (trail && trail.curve) {
+      const seg = trail.segMap.get(t.linkId);
+      if (seg) {
+        const frac = forward === seg.ab ? p : 1 - p;
+        const u = Math.max(0, Math.min(1, seg.u0 + frac * (seg.u1 - seg.u0)));
+        trail.curve.getPoint(u, outPos);
+        if (outTan) {
+          trail.curve.getTangent(u, outTan);
+          if (forward !== seg.ab) outTan.negate();
+          if (outTan.lengthSq() < 1e-8) outTan.set(0, 0, 1);
+          else outTan.normalize();
+        }
+        return;
+      }
+    }
+
+    if (lr) {
       if (forward) this.sampleTable(lr.samplesAB, lr.tangAB, p, outPos, outTan);
       else this.sampleTable(lr.samplesBA, lr.tangBA, p, outPos, outTan);
       if (outTan) {
-        const lat = t.laneOffset * 0.08 + this.flowLaneShiftFor(t.flowId);
-        outPos.x += -outTan.z * lat;
-        outPos.z += outTan.x * lat;
+        outPos.x += -outTan.z * t.laneOffset * 0.07;
+        outPos.z += outTan.x * t.laneOffset * 0.07;
       }
-      outPos.y += 0.1;
+      outPos.y += 0.08;
       return;
     }
     // Fallback straight hop between endpoint devices (e.g. SM broadcast hops without a linkId)
@@ -3121,6 +3327,8 @@ export class SceneManager implements ISceneManager {
       if (used >= budget) break;
       const t = tokens[i];
       if (!t.active) continue;
+      // Routine ACK / FCP credit-return packets are hidden by default to avoid green confetti noise
+      if (!ui.layerVisibility.feedbackPackets && (t.kind === 'ack' || t.kind === 'fcp')) continue;
       // Solo mode renders only tokens belonging to the focused flow group
       if (ui.soloFlowId && t.flowId !== ui.soloFlowId) continue;
 
@@ -3130,6 +3338,8 @@ export class SceneManager implements ISceneManager {
       const k = t.kind;
       const isData = k === 'data' || k === 'nvlink' || k === 'tlp' || k === 'dma';
       const isFb = k === 'ack' || k === 'cnp' || k === 'fcp' || k === 'becn';
+      // In flow mode keep data tokens strictly on the visible flow trails (no orphan packets on hidden flows)
+      if (ui.heatmapMode === 'flow' && this.flowTrailGroup.visible && isData && t.flowId.startsWith('flow-') && !this.activeTrailsByFlowId.has(t.flowId)) continue;
 
       let pool: InstPool;
       let groupIdx: number;
@@ -3153,10 +3363,10 @@ export class SceneManager implements ISceneManager {
           else if (med === 'smp') _col.copy(C_SMP);
           else _col.copy(C_PCIE);
         }
-        if (t.fecN) _col.copy(C_AMBER);
+        if (t.fecN) _col.lerp(C_AMBER, 0.6);
         if (t.ce) {
-          _col.copy(C_ECN); // ECN CE-marked packet turns bright orange
-          s *= 1.22;
+          _col.lerp(C_ECN, 0.65); // blend toward ECN warning hue while keeping the flow hue recognizable
+          s *= 1.15;
         }
         _quat.setFromUnitVectors(_zAxis, _tan);
       } else if (isFb) {
@@ -4020,6 +4230,8 @@ export class SceneManager implements ISceneManager {
     }
     this.explodeGeomCache.clear();
     this.explodeRoot.removeFromParent();
+    this.resetFlowTrailsVisual();
+    this.flowTrailGroup.removeFromParent();
 
     // Cached variant geometries (shared across topologies)
     for (const vg of this.variantGeoCache.values()) {

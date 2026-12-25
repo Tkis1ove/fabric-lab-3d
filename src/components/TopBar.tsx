@@ -29,6 +29,7 @@ const LAYER_ITEMS: { key: keyof LayerVisibility; label: string; hint: string }[]
   { key: 'links', label: '链路几何', hint: '显示或隐藏 3D 线缆与链路高亮' },
   { key: 'labels', label: '设备标签', hint: '设备名称与关键指标浮签' },
   { key: 'packets', label: '飞行报文', hint: '沿链路移动的数据包 token 动画' },
+  { key: 'feedbackPackets', label: 'ACK / 信用包', hint: '显示常规 ACK 确认与 IB FCP 信用回包（数量极多，默认关闭以保持画面干净；PFC 暂停、CNP 拥塞通知、SM 管理包不受此开关影响）' },
   { key: 'chassisRoof', label: '机箱顶盖', hint: '隐藏顶盖可看清服务器内部 PCIe/NVSwitch' },
   { key: 'queues', label: '队列柱', hint: '在端口旁显示实时排队深度柱' },
   { key: 'flowRibbons', label: '流量光带', hint: '当前选中流或活跃流的路径光带' },

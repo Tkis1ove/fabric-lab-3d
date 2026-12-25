@@ -4,7 +4,7 @@
 [![CI](https://github.com/Tkis1ove/fabric-lab-3d/actions/workflows/ci.yml/badge.svg)](https://github.com/Tkis1ove/fabric-lab-3d/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](./LICENSE)
 
-> 🎮 **免安装在线试玩（GitHub Pages）**：<https://tkis1ove.github.io/fabric-lab-3d/> （每次更新 `gh-pages` 分支即可发布新版本）
+> 🎮 **免安装在线试玩（GitHub Pages）**：<https://tkis1ove.github.io/fabric-lab-3d/> （本地执行 `npm run deploy:pages` 即可一键更新）
 
 面向 AI Infra / 算子与框架工程师的 **3D 交互式网络拓扑与通信协议实验室**。把 PCIe、NVLink/NVSwitch、RDMA Verbs、InfiniBand、RoCEv2（PFC/ECN/DCQCN）、GPUDirect RDMA、NCCL 集合通信、PXN、NVLS/SHARP 以及 UEC 1.1 / UALink 等前沿标准，做成能拆解硬件、能连线、能发包、能注入故障、能抓包解剖的立体沙盒。
 
@@ -47,6 +47,15 @@ npm run verify:full         # 全流程浏览器 E2E：36 项真实 UI/六态/�
 ```
 
 > 浏览器自检脚本会自动查找本机 Playwright 缓存的 Chromium 或系统 Chrome / Edge（也可先执行 `npx playwright install chromium` 安装自带 Chromium）。所有游戏模型与音效均由代码程序化生成，开箱即玩，无需外部素材下载。
+
+发布更新到 GitHub Pages（需拥有目标仓库的推送权限，首次使用需在仓库 Settings → Pages 选择 `gh-pages` / `/ (root)`）：
+
+```bash
+npm run deploy:pages                # 自动执行生产构建，并把 dist/ 发布到 gh-pages 分支
+npm run deploy:pages -- --no-build  # 跳过构建，直接发布当前已有的 dist/
+```
+
+脚本在系统临时目录构造干净的单提交 `gh-pages` 分支再推送，**不会切换或改动你当前的工作分支和未提交改动**，也不会把旧的哈希构建产物堆积进 Git 历史。
 
 ## 控制与快捷键
 

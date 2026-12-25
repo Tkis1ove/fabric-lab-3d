@@ -31,7 +31,8 @@
     "preview": "vite preview",
     "test": "vitest run tests/protocol.spec.ts tests/missions.spec.ts",
     "verify": "node scripts/verify-game.mjs",
-    "verify:full": "node scripts/verify-full.mjs"
+    "verify:full": "node scripts/verify-full.mjs",
+    "deploy:pages": "node scripts/deploy-pages.mjs"
   },
   "dependencies": {
     "@dimforge/rapier3d-compat": "^0.17.3",

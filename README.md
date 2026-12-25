@@ -12,9 +12,9 @@
 
 | 标题页 · 实时数据中心全景 | RDMA Verbs 建连与报文字节解剖 |
 | :---: | :---: |
-| ![标题页全景](./docs/screenshots/01-title.png) | ![RDMA Verbs 报文解剖](./docs/screenshots/03-verbs-packet.png) |
+| ![标题页全景](https://tkis1ove.github.io/fabric-lab-3d/screenshots/01-title.png) | ![RDMA Verbs 报文解剖](https://tkis1ove.github.io/fabric-lab-3d/screenshots/03-verbs-packet.png) |
 | **RoCEv2 PFC / DCQCN 拥塞风暴** | **单机 HGX 与 NVLS 集合通信** |
-| ![PFC 拥塞与 DCQCN](./docs/screenshots/04-m4-congestion.png) | ![HGX NVLS 集合通信](./docs/screenshots/02-hgx-nvlink.png) |
+| ![PFC 拥塞与 DCQCN](https://tkis1ove.github.io/fabric-lab-3d/screenshots/04-m4-congestion.png) | ![HGX NVLS 集合通信](https://tkis1ove.github.io/fabric-lab-3d/screenshots/02-hgx-nvlink.png) |
 
 > 完整 13 章背景调研与规范出处见：[AI-Infra 网络与互联调研报告](./docs/AI-Infra-网络与互联调研报告.md)。
 
@@ -95,4 +95,6 @@ npm run deploy:pages -- --no-build  # 跳过构建，直接发布当前已有的
 
 ## License
 
-代码与原创文档采用 [MIT License](./LICENSE) 开源；第三方许可与商标说明见 [CREDITS.md](./CREDITS.md)；深度调研报告见 [AI-Infra-网络与互联调研报告](./docs/AI-Infra-网络与互联调研报告.md)。欢迎提交 Issue 与 PR 一起完善新的拓扑场景与协议实验！
+代码与原创文档采用 [MIT License](./LICENSE) 开源；第三方许可与商标说明见 [CREDITS.md](./CREDITS.md)；深度调研报告见 [AI-Infra-网络与互联调研报告](./docs/AI-Infra-网络与互联调研报告.md)。
+
+欢迎提交 Issue 与 PR 一起完善新的拓扑场景与协议实验！开始前建议阅读 [贡献指南 CONTRIBUTING.md](./CONTRIBUTING.md)（含新增关卡/协议头/拓扑预设的具体文件位置、数值口径红线与测试 Checklist）。

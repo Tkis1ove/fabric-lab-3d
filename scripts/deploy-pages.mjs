@@ -113,6 +113,11 @@ try {
   for (const name of readdirSync(DIST)) {
     cpSync(join(DIST, name), join(tmpDir, name), { recursive: true });
   }
+  // 同步 README 展示截图到 Pages CDN（供 GitHub README 经 Camo 稳定引用，避开 raw.githubusercontent.com 间歇 503）
+  const docsShots = join(ROOT, 'docs', 'screenshots');
+  if (existsSync(docsShots)) {
+    cpSync(docsShots, join(tmpDir, 'screenshots'), { recursive: true });
+  }
   writeFileSync(join(tmpDir, '.nojekyll'), '');
 
   git(['init', '-b', TARGET_BRANCH], tmpDir);

@@ -1,0 +1,229 @@
+# 贡献指南（CONTRIBUTING）
+
+欢迎为 **Fabric Lab 3D · 互联深潜** 提交 Issue、讨论或 Pull Request！
+
+本项目的定位是**面向 AI Infra / 算子与框架工程师的「因果机理教学沙盒」**——让抽象的拓扑、队列、协议头与流控变成看得见的数据流，而不是替代 ns-3 / HTSim / ASTRA-sim 的逐包高精度工业仿真器。围绕这一定位，我们特别欢迎以下贡献：
+
+- 新的教学关卡、A/B 对比实验、反取巧判分条件；
+- 新的协议头字段、Verbs 语义场景、拥塞控制 / 路由策略机理；
+- 新的机型拓扑预设、一键生成骨干（Fabric Pattern）或 3D 交互细节；
+- 百科手册条目、规范出处核对、仿真 CLI 命令、测试覆盖与性能优化。
+
+---
+
+## 1. 开发环境与常用命令
+
+- **Node.js**：20.19+ 或 22.12+（推荐 Node 22；CI 也使用 Node 22）。
+- **浏览器**：支持 WebGL2 的现代浏览器（推荐 Chrome / Edge / Chromium）。
+
+```bash
+npm ci                  # 按 package-lock.json 安装依赖
+npm run dev             # 启动开发服务器（默认端口 3000，可 npm run dev -- --port 7100 覆盖）
+
+npm run check           # tsc -b 类型检查
+npm test                # 运行 36 项协议与关卡单元测试（Vitest，纯 Node 可跑，不依赖浏览器/GPU）
+npm run build           # 类型检查 + 生产构建到 dist/
+
+npm run verify          # 三态冒烟、画布非黑、W/D 方向断言、零控制台报错（需先 npm run build）
+npm run verify:full     # 全流程浏览器 E2E：36 项真实 UI / Verbs / 任务 / DIY / 百科断言与截图
+```
+
+浏览器自检脚本会自动搜索 `CHROMIUM_PATH` 环境变量、本机 Playwright 缓存以及系统 Chrome / Edge。如果都没有，先执行 `npx playwright install chromium`。
+
+---
+
+## 2. 目录与分层约定
+
+```text
+src/
+  components/            # React HUD（面板、检查器、百科、终端、图表等）
+  pages/                 # 路由页面入口
+  game/
+    boot.ts              # 启动装配（把 SceneManager、SimEngine、GameController 接起来）
+    controller.ts        # 游戏状态机与交互编排（任务、编辑模式、Verbs 操作、验收压测）
+    engine.ts            # 游戏侧门面封装
+    model.ts             # 核心类型定义（Topology / NetworkPolicy / MissionDefinition / ConditionMetric 等）
+    contracts.ts         # 跨层接口契约（IGameController / ISimEngine / PacketHeaderInput / HeaderExplanation 等）
+    config.ts            # 全局常量与档位参数
+    audio.ts             # Web Audio 程序化音效
+    storage.ts           # localStorage 进度与拓扑存档持久化
+    sim/                 # 纯仿真内核（不依赖 DOM / WebGL）
+      topology.ts        # 拓扑构建（createPreset / Builder / applyFabricPattern / layoutTopology / 诊断 / 容量计算）
+      engine.ts          # 固定步长仿真内核（链路队列、信用、PFC/ECN/DCQCN、QP 状态机、集合通信）
+      cli.ts             # 仿真 CLI（nvidia-smi、lspci、ibstat、ib_write_bw、set ... 等）
+    scene/               # Three.js 渲染层（SceneManager / builders / palette / overlays / shaders）
+    content/             # 纯数据内容（missions.ts / headers.ts / encyclopedia.ts）
+tests/                   # Vitest 单元测试（自带 localStorage/window 桩，可在 Node 直接跑）
+scripts/                 # 构建辅助、E2E 自检与 Pages 一键发布脚本
+docs/                    # 深度调研报告与 README 展示截图
+```
+
+**最重要的架构纪律：**
+1. **仿真内核与渲染解耦**：`src/game/sim/` 与 `src/game/content/` 必须是纯逻辑 / 纯数据，不直接访问 `window`、`document` 或 WebGL。单元测试（`tests/*.spec.ts`）在 Node 中用模拟 `scene` 直接驱动 `GameController` 与 `SimEngine`，新增仿真能力应保持这一可测性。
+2. **React HUD 不跑在渲染热路径上**：3D 渲染循环由 `SceneManager` 独立驱动，HUD 通过 `useSyncExternalStore` 以约 5 Hz 快照刷新（离散操作立即刷新）。不要把每帧状态塞进 React state。
+3. **性能预算意识**：数据块、队列柱、特效使用 `InstancedMesh` 池化与几何合批。新增粒子/模型后请留意 `scene.getStats()` 的 draw calls 与三角形数，并提供 Low / Medium / High 画质下的合理表现。
+
+---
+
+## 3. 如何新增内容
+
+### A. 新增一个任务关卡
+
+关卡定义在 `src/game/content/missions.ts` 的 `MISSIONS: MissionDefinition[]`，接口定义见 `src/game/model.ts` 的 `MissionDefinition`。
+
+主要字段：
+
+| 字段 | 说明 |
+| --- | --- |
+| `id` / `index` / `title` / `subtitle` | `id` 全局唯一，作为 `localStorage` 进度存档 key（**发布后尽量不要改名已有 id**，否则老玩家存档失联）；`index` 为显示序号 |
+| `difficulty` / `tags` | 难度 `1 \| 2 \| 3` 与标签数组 |
+| `presetId` / `presetParams` | 初始拓扑预设（`presetId` 必须是 `src/game/sim/topology.ts` 中 `KNOWN_PRESETS` 支持的 id）及覆盖参数 |
+| `initialPolicy` | 关卡初始网络 / 机内策略覆盖（`Partial<NetworkPolicy>`） |
+| `briefing` / `story` / `goalsText` / `hints` | 简报、背景故事、分步目标文案与递进提示 |
+| `referenceSolution` | 人类可读的参考解步骤说明 |
+| `knowledge` | 过关后展示的知识点总结 |
+| `objectives` | `ObjectiveCondition[]` 通关条件数组 |
+| `validation` | `ValidationProfile` 验收压测配置 |
+| `costBudget` | 可选预算上限（配合 `val.costCredits` 等指标做造价约束） |
+
+#### `ObjectiveCondition` 的前缀与 `scope` 必须严格对应
+
+`metric` 是 `src/game/model.ts` 中封闭的联合类型 `ConditionMetric`，对应关系为：
+
+| `metric` 前缀 | `scope` | 常用 `op` / `target` | 数据来源与注意事项 |
+| --- | --- | --- | --- |
+| `policy.*` | `policy` | 布尔项用 `op: '=='`，`target` 为 `1`（开）或 `0`（关） | 实时读取当前策略配置 |
+| `flag.*` | `flag` | `op: '>='` 或 `'=='`，`target: 1` | 引擎里程碑标志（如 `flag.smSweepDone`、`flag.verbsCleanWriteImm`、`flag.qpBothRts`） |
+| `val.*` | `validation` | `'>='` / `'<='` | **只有点击「运行验收压测」完成对应 `validation.kind` 压测后才会写入**；光改策略不跑验收不会刷新 `val.*` |
+| `live.*` | `live` | `'>='` / `'<='` | 实时运行指标（如 `live.goodputGBs`、`live.jainFairness`） |
+
+`validation`（`ValidationProfile`）的 `kind` 可选值：`'none' | 'p2p' | 'gdr-pair' | 'incast' | 'permutation' | 'collective' | 'fail-slow' | 'verbs'`，另可配置 `label`、`messageMb`、`algo`、`durationRealSec`（加速压测真实秒数，通常 5–7 秒）。
+
+如果需要全新的度量指标（不在现有 `ConditionMetric` 内），需要依次扩展：`model.ts` 的 `ConditionMetric` 联合类型 → `contracts.ts` 的 `ValidationMetrics` / 对应状态结构 → 引擎采样与 `runMissionValidation()` 写入逻辑 → 前端展示。
+
+#### 新增关卡必须同步补充单元测试（硬性要求）
+
+`tests/missions.spec.ts` 会**遍历 `MISSIONS` 中的每一个关卡**执行两条强制断言：
+
+1. **初始基线不可直接通关**：载入后不做任何修改直接 `runMissionValidation()`，不能得到 `victory`；
+2. **参考解可拿星通关**：调用测试文件内的 `applyReferenceSolution(c, e, m.id)` 后再次验收，必须进入 `gameover` 且 `outcome === 'victory'`、`stars >= 1`、写入通关记录，关闭结算框后仍能继续调优。
+
+因此新增关卡时，**务必在 `tests/missions.spec.ts` 的 `applyReferenceSolution` 中添加对应 `m.id` 分支**，把你在 `referenceSolution` 文案里写的人工操作翻译成真实的 controller / engine 调用。
+
+同时建议为高优先级约束补充**反取巧测试**（参考文件里 M4「关 PFC 规避暂停必失败」、M5「无重排盲目喷洒必失败」的写法），确保玩家不能靠钻判分空子过关。
+
+---
+
+### B. 新增或修改协议报文字段
+
+报文解剖器的数据构造函数是 `src/game/content/headers.ts` 的：
+
+```ts
+buildPacketHeader(input: PacketHeaderInput): HeaderExplanation
+```
+
+- 输入 `PacketHeaderInput` 与输出 `HeaderExplanation` / `HeaderSegment` / `HeaderField` 的类型定义在 `src/game/contracts.ts`（第 260 行附近）。
+- 每个协议层用文件内的 `seg(name, bytes, layer, color, fields, highlight?)` 帮助函数构建，颜色统一取自 `C` 色板常量，保持视觉上同一层同一色。
+- `bytes` 为该协议头的**真实字节数**（支持按需按 MTU / MPS / 扩展头参数计算），各 `segment.bytes` 之和应等于 `totalWireBytes`，`headersBytes` + `payloadBytes` 应与之一致，`efficiencyPct` 保持自洽。
+- 字段的 `note` 用来写「工程含义 / 为什么重要」（例如什么情况下该字段触发门控或丢包），而不只是字段名翻译。
+- 改完后**检查并更新 `tests/protocol.spec.ts` 中 IB / RoCEv1 / RoCEv2 / CNP / PFC 的字节布局断言**。协议红线示例：RoCEv2 目的 UDP 端口恒为 `4791`、UDP 头后直接是 BTH（不插 GRH，除非显式建模特殊封装）；BTH 固定 12 字节、RETH 16 字节、Immediate 4 字节等，均以规范和现有测试为准。
+
+若要新增 verbs 操作码，需同步检查：
+1. `src/game/model.ts` 的 `VerbOpcode` 联合类型；
+2. `src/game/content/headers.ts` 的 `OPCODE_LABELS` 与 `OPCODE_SUPPORT`（注意：`TCP_SEND` 是 Socket 对照项，**不属于 verbs**，不要加进 `RC`/`UC`/`UD` 的支持数组）；
+3. `src/game/sim/engine.ts` 的 verbs 发送、RQ 消耗与 CQ 语义分支；
+4. 如支持对应 perftest 命令，同步 `src/game/sim/cli.ts` 与 `encyclopedia.ts` 中的命令说明。
+
+---
+
+### C. 新增拓扑预设或 DIY 一键骨干
+
+代码里有**两套不同机制**，贡献前先选对：
+
+#### 1）固定机型预设 `presetId`（如 `hgx-h100-single`、`dual-socket-pcie-8`）
+
+需要改 3 处：
+
+1. `src/game/sim/topology.ts`：把新 id 加进 `KNOWN_PRESETS`（如有旧名映射可加到 `PRESET_ALIASES`），并在 `createPreset(presetId, params)` 的 `switch (canonical)` 中实现构建分支（可复用文件内的 `Builder`、内部服务节点构建辅助函数，最后确保坐标布局经过 `layoutTopology`）。
+2. `src/game/content/missions.ts`：在 `PRESET_CATALOG` 注册 `{ id, name, category, description, defaultParams }`（文件注释约定：`id` 必须与 `createPreset` 支持的集合一致）。这样它会出现在「预设生成」弹窗中。
+3. （可选）`src/components/presetData.ts`：若希望它出现在标题页的快捷直达卡片，在 `QUICK_SCENE_CARDS` 添加卡片。注意当前是 2 列 × 3 行共 6 张卡的布局，增删请同步检查标题页排版。
+
+#### 2）一键生成骨干 `TopologyPattern`（如 `clos`、`rail-clos`、`dragonfly`）
+
+这是搭建面板「一键生成」和控制器 `controller.applyFabric(pattern, options)` 使用的骨干模式，需同步 3 处：
+
+1. `src/game/model.ts`：扩展 `TopologyPattern` 联合类型；
+2. `src/game/sim/topology.ts`：在 `applyFabricPattern(...)` 中实现该 pattern 的设备、链路与策略生成；
+3. `src/components/BuildPanel.tsx`：在顶部 `PATTERNS` 数组中添加 `{ value, label, hint }` 下拉项。
+
+完成后请写单测验证：`controller.applyFabric(pattern, { oversubscription, speedGbps })` 返回 `{ ok: true }`，且生成拓扑在 `validateTopology(topology)` 下满足预期的连线与容量不变量（测试参考 M8 中 `rail-clos` 的写法）。
+
+---
+
+### D. 百科手册与仿真 CLI 命令
+
+- **百科条目**：在 `src/game/content/encyclopedia.ts` 的 `ENCYCLOPEDIA_SECTIONS: EncyclopediaSection[]` 中添加小节。`blocks` 支持 `paragraphs`、`bullets`、`table`、`ascii`、`callout`（`tone: 'red' | 'amber' | 'cyan' | 'violet' | 'green'`）、`code` 混排；`sources` 请填写真实可访问的规范、论文或官方文档链接，标注章节出处。
+- **仿真 CLI**：在 `src/game/sim/cli.ts` 的 `executeCliCommand(engine, command)` 实现命令解析与输出，并在 `src/game/content/encyclopedia.ts` 的 `GAME_TERMINAL_COMMANDS` 登记 `{ cmd, desc }`（终端 `help` 与快捷命令列表同源）。
+  - **红线**：`GAME_TERMINAL_COMMANDS` 前 8 条必须是**只读巡检命令**（终端侧栏直接点击执行，不能改变策略状态）。
+  - `tests/missions.spec.ts` 会遍历执行所有 `QUICK_COMMANDS` 断言不抛异常，新增命令请保证无拓扑/无 QP 等边界状态下也不崩溃。
+
+### E. 新增设备外观或 3D 交互
+
+- 设备类别、链路介质定义在 `src/game/model.ts`（`DeviceKind`、`LinkMedium`），前端中文标签与颜色映射在 `src/components/format.ts` 及 `src/game/scene/palette.ts`。
+- 所有三维外观在 `src/game/scene/builders.ts` 中通过 Three.js 几何体与程序化 CanvasTexture 构建，并在 `SceneManager.ts` 接入拾取（raycast）、标签与合并渲染。
+- 新增可交互对象时，请同步处理鼠标悬停提示、单击选中与右侧「检查」面板详情，并在 `verify-full.mjs` 或单测中补充可验证断言。
+
+---
+
+## 4. 数值口径与协议红线（写内容前必读）
+
+为避免误导学习者，本项目统一遵循以下约定：
+
+1. **单位十进制**：`GB/s` 为十进制字节速率（`10^9 B/s`），`Gb/s` 为十进制比特速率（`10^9 bit/s`）。例如 400 Gb/s 单向线速 = 50 GB/s。
+2. **单向 vs 双向口径先对齐**：NVLink 标称带宽常是双向合计（如 H100 NVLink4 单向 450 GB/s、双向合计 900 GB/s），与 PCIe / 网络对比时务必注明是单向还是双向、载荷还是线速。
+3. **多口径吞吐不混用**：集合通信同时展示 `algbw`（算法带宽）、`busbw`（总线带宽）与 `wire`（线上字节速率）；NVLS / SHARP 开启后 `busbw` 是逻辑归一化带宽，可能超过物理链路速率——UI 上需保留相关说明。
+4. **RDMA 队列红线**：纯 `RDMA Write` 不消耗接收端 WQE、不产生接收端 CQE；只有带 Immediate 的 Write 或 Send 才消耗 RQ WQE。RQ 无预投递 WQE 时收到 Send 会触发 RNR NAK 与重试。
+5. **拥塞与无损因果关系**：ECN / DCQCN 应当早于 PFC 触发；只开 PFC 不开 ECN 虽能避免丢包，但会引入队头阻塞与拥塞扩散。若设计「关 PFC 也能过无损关」这类取巧路径，请在测试里堵住它。
+6. **教学缩放诚实标注**：仿真对传播延迟和毫秒级超时做了视觉放慢/压缩以便肉眼观察；新增阈值或加速系数时，请在 UI 文案或说明中保持尺度透明，不夸大成精确物理时序。
+
+---
+
+## 5. 素材与版权红线
+
+本项目代码与原创文档采用 [MIT License](./LICENSE) 发布（详见 [CREDITS.md](./CREDITS.md)）：
+
+- **禁止提交第三方 3D 模型（GLB/OBJ 等）、商业硬件实拍照片、厂商 Logo 图片、外部字体文件或商业音频素材**。全部 3D 外观、纹理与音效应保持代码程序化生成，保证仓库零外部素材版权风险、开箱即玩。
+- NVIDIA、NVLink、InfiniBand、RoCE、ConnectX、Spectrum 等商标名称仅可在文字与教学标签中指代对应技术规范，不绘制或贴附官方商标图形。
+- 引用规范或论文图表的结论时用自己的语言总结并附链接出处，不整段复制受版权保护的原文或扫描图。
+- 提交 PR 即表示你同意相关贡献以仓库的 MIT License 开源。
+
+---
+
+## 6. Pull Request 流程与 Checklist
+
+1. 从最新 `main` 切出特性分支，例如 `feat/mission-pfc-watchdog`、`fix/roce-vlan-byte-strip`。
+2. Commit 信息遵循仓库现有的 Conventional Commits 风格：`feat:` / `fix:` / `docs:` / `test:` / `refactor:` / `chore:`。
+3. 提交前本地自检：
+
+   - [ ] `npm run check` 类型检查通过
+   - [ ] `npm test` 全部单元测试通过（新增关卡已补 `applyReferenceSolution` 分支）
+   - [ ] `npm run build` 生产构建通过
+   - [ ] 若改动了 UI、3D 场景、交互或 CLI，已跑过 `npm run verify` 与 `npm run verify:full`（保持 0 控制台错误、0 HTTP 404）
+   - [ ] 新增协议/规范结论附有规范或论文出处链接，带宽口径（单向/双向、GB/s vs Gb/s）已核对
+   - [ ] 未引入任何第三方模型、Logo 图片、字体或音频素材
+
+4. PR 描述建议写清楚：**解决什么问题 / 教什么概念** → **依据哪份规范或论文** → **数值阈值怎么定的** → **自测结果**（附 1–2 张 3D 场景截图或压测指标截图非常欢迎）。
+
+---
+
+## 7. README 展示图与在线版本发布（维护者参考）
+
+- README 的展示截图原文件放在 `docs/screenshots/`（1600×900 PNG）。
+- 为了让 GitHub 仓库页的 README 稳定显示图片（避免 `raw.githubusercontent.com` 在并发加载大图时偶发 `503` 触发浏览器 `ERR_BLOCKED_BY_ORB`），`scripts/deploy-pages.mjs` 会把 `docs/screenshots/` 同步复制到 Pages 站点的 `/screenshots/` 目录；README 中统一用 `https://tkis1ove.github.io/fabric-lab-3d/screenshots/<文件名>.png` 完整地址引用（GitHub 会自动经自家 Camo 代理输出）。
+- 维护者更新在线试玩版只需在本地运行：
+
+  ```bash
+  npm run deploy:pages
+  ```
+
+  该脚本会自动构建并把 `dist/` 与 `docs/screenshots/` 推送到 `gh-pages` 分支，不会切换或改动本地工作分支。

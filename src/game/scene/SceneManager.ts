@@ -362,8 +362,10 @@ export class SceneManager implements ISceneManager {
   /* ===================== Continuous per-flow trail renderer (clean, non-additive) ===================== */
   private flowTrailGroup!: THREE.Group;
   private flowTrailPool: {
-    mesh: THREE.Mesh;
-    mat: THREE.ShaderMaterial;
+    mesh: THREE.Mesh; // thin solid flow line (TubeGeometry with vertexColors for local congestion tint)
+    mat: THREE.MeshBasicMaterial;
+    pickMesh: THREE.Mesh; // detached fat invisible pick proxy for clicking the thin line easily
+    pickGeo: THREE.BufferGeometry | null;
     curve: THREE.CatmullRomCurve3 | null;
     segMap: Map<string, { u0: number; u1: number; ab: boolean }>;
     flowId: string;
@@ -372,26 +374,37 @@ export class SceneManager implements ISceneManager {
     ox: number;
     oz: number;
     ownedGeo: THREE.BufferGeometry | null;
-    channelRadius: number;
-    particleGroup: THREE.Group;
-    ball: THREE.Mesh;
-    ballMat: THREE.MeshBasicMaterial;
-    halo: THREE.Sprite;
-    haloMat: THREE.SpriteMaterial;
+    channelRadius: number; // line radius (kept field name for compat)
+    lineRadius: number;
+    dotRadius: number;
+    dotCount: number;
+    dotU: Float32Array; // arc-length positions (0..1) of flowing dots along this line
+    trackU: number; // tracked reference point along line for follow camera & hero telemetry
     cycleT: number;
     travelSec: number;
     particlePos: THREE.Vector3;
     particleU: number;
-    hopGates: { pos: THREE.Vector3; quat: THREE.Quaternion; kind: 'portal' | 'hop'; u: number }[];
-    risers: { mid: THREE.Vector3; quat: THREE.Quaternion; len: number }[];
     segs: { linkId: string; ab: boolean; u0: number; u1: number; fromLabel: string; toLabel: string }[];
-    speedFactor: number; // smoothed local pace multiplier (0 when PFC-paused / link down)
-    alertAmt: number; // 0..1 smooth alert band intensity on glass around a blocked particle
+    segFactor: Map<string, number>;
+    segKind: Map<string, HeroBlockKind>;
+    segHold: Map<string, number>;
+    segAlert: Map<string, number>;
+    segPausedPrio: Map<string, number>;
+    speedFactor: number;
+    alertAmt: number;
     blockKind: HeroBlockKind;
     pausedPriority: number | undefined;
-    pfcHoldLinkId: string | null; // hysteresis hold so rapid XOFF/XON flapping keeps ball smoothly parked instead of buzzing
-    pfcHoldTimer: number;
+    tubularSegs: number;
+    lineColorDirty: boolean;
   }[] = [];
+  private flowDotMesh!: THREE.InstancedMesh; // one shared InstancedMesh for all flowing dots (1 draw call)
+  private flowDotFlowIds: string[] = [];
+  private readonly flowDotMat4 = new THREE.Matrix4();
+  private readonly flowDotPos = new THREE.Vector3();
+  private readonly flowDotScale = new THREE.Vector3();
+  private readonly flowDotBaseCol = new THREE.Color();
+  private readonly flowDotTmpCol = new THREE.Color();
+  private readonly lineAlertWarnCol = new THREE.Color();
   private heroTelemetry: HeroParticleTelemetry | null = null;
   private activeTrailsByFlowId = new Map<string, (typeof this.flowTrailPool)[number]>();
   private emptyTrailGeo!: THREE.BufferGeometry;
@@ -851,87 +864,37 @@ export class SceneManager implements ISceneManager {
     const glowTex = new THREE.CanvasTexture(glowCanvas);
     this.sharedTextures.push(glowTex);
 
+    // Shared InstancedMesh for all flowing round dots on flow lines (single draw call)
+    const flowDotGeo = new THREE.SphereGeometry(1, 16, 12);
+    const flowDotMat = new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false });
+    this.sharedGeos.push(flowDotGeo);
+    this.sharedMats.push(flowDotMat);
+    this.flowDotMesh = new THREE.InstancedMesh(flowDotGeo, flowDotMat, 320);
+    this.flowDotMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.flowDotMesh.frustumCulled = false;
+    this.flowDotMesh.count = 0;
+    this.flowDotMesh.visible = false;
+    this.flowTrailGroup.add(this.flowDotMesh);
+
     for (let i = 0; i < 12; i++) {
-      // Fresnel glass conduit: crisp luminous silhouette rim + glossy highlight streak, crystal-clear center so the hero ball inside is unobstructed
-      const mat = new THREE.ShaderMaterial({
-        uniforms: {
-          uColor: { value: new THREE.Color(0x38bdf8) },
-          uOpacity: { value: 0.3 },
-          uAlertPos: { value: new THREE.Vector3() },
-          uAlertColor: { value: new THREE.Color(SEM.pfc) },
-          uAlertAmt: { value: 0 },
-          uAlertRadius: { value: 2.4 },
-        },
-        vertexShader: `
-          varying vec3 vNormalW;
-          varying vec3 vPosW;
-          void main() {
-            vNormalW = normalize(mat3(modelMatrix) * normal);
-            vec4 wp = modelMatrix * vec4(position, 1.0);
-            vPosW = wp.xyz;
-            gl_Position = projectionMatrix * viewMatrix * wp;
-          }
-        `,
-        fragmentShader: `
-          uniform vec3 uColor;
-          uniform float uOpacity;
-          uniform vec3 uAlertPos;
-          uniform vec3 uAlertColor;
-          uniform float uAlertAmt;
-          uniform float uAlertRadius;
-          varying vec3 vNormalW;
-          varying vec3 vPosW;
-          void main() {
-            vec3 N = normalize(vNormalW);
-            vec3 V = normalize(cameraPosition - vPosW);
-            float ndv = abs(dot(N, V));
-            float fresnel = pow(1.0 - ndv, 2.2);
-            vec3 L1 = normalize(vec3(0.35, 0.9, 0.3));
-            vec3 H1 = normalize(L1 + V);
-            float spec1 = pow(max(dot(N, H1), 0.0), 56.0);
-            vec3 L2 = normalize(vec3(-0.5, 0.5, -0.65));
-            vec3 H2 = normalize(L2 + V);
-            float spec2 = pow(max(dot(N, H2), 0.0), 32.0) * 0.4;
-            float spec = spec1 + spec2;
-            float alpha = clamp(uOpacity * (0.85 + 1.4 * fresnel) + spec * 0.5, 0.0, 0.88);
-            vec3 col = uColor * (0.78 + 0.65 * fresnel) + vec3(1.0, 0.98, 0.95) * spec * 0.85;
-            if (uAlertAmt > 0.001) {
-              float dA = distance(vPosW, uAlertPos) / uAlertRadius;
-              float band = exp(-dA * dA * 2.2) * uAlertAmt;
-              col = mix(col, uAlertColor * 1.25, clamp(band * 0.92, 0.0, 1.0));
-              alpha = clamp(alpha + band * 0.45, 0.0, 0.95);
-            }
-            gl_FragColor = vec4(col, alpha);
-            #include <tonemapping_fragment>
-            #include <colorspace_fragment>
-          }
-        `,
-        transparent: true, depthWrite: false, side: THREE.FrontSide,
-      });
-      const ballMat = new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false });
-      const haloMat = new THREE.SpriteMaterial({ map: glowTex, color: 0x38bdf8, transparent: true, opacity: 0.85, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false });
-      this.sharedMats.push(mat, ballMat, haloMat);
+      // Crisp solid per-flow line (vertexColors allow local congestion hotspot tinting along a single clean line)
+      const mat = new THREE.MeshBasicMaterial({ color: 0xffffff, vertexColors: true, toneMapped: false });
+      this.sharedMats.push(mat);
       const mesh = new THREE.Mesh(this.emptyTrailGeo, mat);
       mesh.visible = false;
       mesh.frustumCulled = false;
-      mesh.renderOrder = 4;
+      mesh.renderOrder = 3;
+      this.flowTrailGroup.add(mesh); // MUST attach to scene graph (detached mesh has visible=true yet never renders!)
+      const pickMesh = new THREE.Mesh(this.emptyTrailGeo, mat);
+      pickMesh.matrixAutoUpdate = false;
+      pickMesh.visible = false;
 
-      const particleGroup = new THREE.Group();
-      const halo = new THREE.Sprite(haloMat);
-      halo.renderOrder = 5;
-      const ball = new THREE.Mesh(heroSphereGeo, ballMat);
-      ball.renderOrder = 6;
-      particleGroup.add(halo);
-      particleGroup.add(ball);
-      particleGroup.visible = false;
-      this.flowTrailGroup.add(mesh);
-      this.flowTrailGroup.add(particleGroup);
       this.flowTrailPool.push({
-        mesh, mat, curve: null, segMap: new Map(), flowId: '', linkSeq: null, flowCount: 0, ox: 0, oz: 0, ownedGeo: null,
-        channelRadius: 0.26, particleGroup, ball, ballMat, halo, haloMat,
-        cycleT: i * 0.83, travelSec: 8, particlePos: new THREE.Vector3(), particleU: 0,
-        hopGates: [], risers: [], segs: [], speedFactor: 1, alertAmt: 0, blockKind: 'none', pausedPriority: undefined,
-        pfcHoldLinkId: null, pfcHoldTimer: 0,
+        mesh, mat, pickMesh, pickGeo: null, curve: null, segMap: new Map(), flowId: '', linkSeq: null, flowCount: 0, ox: 0, oz: 0, ownedGeo: null,
+        channelRadius: 0.06, lineRadius: 0.06, dotRadius: 0.11, dotCount: 10, dotU: new Float32Array(16), trackU: (i * 0.17) % 1,
+        cycleT: i * 0.83, travelSec: 7, particlePos: new THREE.Vector3(), particleU: 0,
+        segs: [], segFactor: new Map(), segKind: new Map(), segHold: new Map(), segAlert: new Map(), segPausedPrio: new Map(),
+        speedFactor: 1, alertAmt: 0, blockKind: 'none', pausedPriority: undefined, tubularSegs: 64, lineColorDirty: true,
       });
     }
 
@@ -2546,30 +2509,25 @@ export class SceneManager implements ISceneManager {
     if (button === 2) {
       if (devId !== null) { this.focusDevice(devId); return; }
     } else if (button === 0) {
-      // Clicking directly on a glass channel's glowing hero ball captures a real live data packet from that flow
+      // Clicking directly on a flowing dot on a colored line captures a real live data packet from that flow
       let heroFlowId: string | null = null;
       let heroDist = Infinity;
-      let heroRadius = 0.3;
-      if (this.flowTrailGroup.visible) {
+      if (this.flowTrailGroup.visible && this.flowDotMesh.visible && this.flowDotMesh.count > 0) {
         this.raycaster.setFromCamera(this.pointerNdc, this.camera);
-        for (const s of this.flowTrailPool) {
-          if (!s.mesh.visible || !s.particleGroup.visible || !s.flowId) continue;
-          const rHit = s.channelRadius * 1.85;
-          const dSq = this.raycaster.ray.distanceSqToPoint(s.particlePos);
-          if (dSq < rHit * rHit) {
-            const dCam = this.raycaster.ray.origin.distanceTo(s.particlePos);
-            if (dCam < heroDist) { heroDist = dCam; heroFlowId = s.flowId; heroRadius = s.channelRadius; }
-          }
+        const dotHits = this.raycaster.intersectObject(this.flowDotMesh, false, []);
+        for (const h of dotHits) {
+          const fid = h.instanceId !== undefined ? this.flowDotFlowIds[h.instanceId] : undefined;
+          if (fid) { heroFlowId = fid; heroDist = h.distance; break; }
         }
       }
 
-      // Closest hit wins between a glass flow channel and hardware proxy:
-      // pipes hover ABOVE switch lids, so clicking a pipe above a switch must focus the flow (not select the switch underneath).
+      // Closest hit wins between a flow line (fat pick proxy) and hardware proxy:
+      // lines hover ABOVE switch lids, so clicking a line above a switch must focus the flow (not select the switch underneath).
       let chFlowId: string | null = null;
       let chDist = Infinity;
       if (this.flowTrailGroup.visible) {
         const channelMeshes: THREE.Mesh[] = [];
-        for (const s of this.flowTrailPool) if (s.mesh.visible && s.flowId) channelMeshes.push(s.mesh);
+        for (const s of this.flowTrailPool) if (s.mesh.visible && s.flowId) channelMeshes.push(s.pickMesh);
         if (channelMeshes.length > 0) {
           this.raycaster.setFromCamera(this.pointerNdc, this.camera);
           this.hitBuf.length = 0;
@@ -2578,7 +2536,7 @@ export class SceneManager implements ISceneManager {
           if (hit) { chFlowId = (hit.object.userData.flowId as string | undefined) ?? null; chDist = hit.distance; }
         }
       }
-      if (heroFlowId && heroDist - heroRadius <= devDist + 0.5 && heroDist - heroRadius <= chDist + 0.6) {
+      if (heroFlowId && heroDist <= devDist + 0.5 && heroDist <= chDist + 0.9) {
         this.callbacks.onHeroParticleClick?.(heroFlowId);
         return;
       }
@@ -3128,24 +3086,31 @@ export class SceneManager implements ISceneManager {
     this.activeTrailsByFlowId.clear();
     for (const s of this.flowTrailPool) {
       s.mesh.visible = false;
-      if (s.particleGroup) s.particleGroup.visible = false;
+      s.pickMesh.visible = false;
       s.curve = null;
       s.flowId = '';
       s.linkSeq = null;
       s.segMap.clear();
-      s.hopGates = [];
-      s.risers = [];
       s.segs = [];
+      s.segFactor.clear();
+      s.segKind.clear();
+      s.segHold.clear();
+      s.segAlert.clear();
+      s.segPausedPrio.clear();
       s.speedFactor = 1;
       s.alertAmt = 0;
       s.blockKind = 'none';
       s.pausedPriority = undefined;
-      s.pfcHoldLinkId = null;
-      s.pfcHoldTimer = 0;
+      s.trackU = (s.trackU) % 1;
+      s.lineColorDirty = true;
       if (s.ownedGeo) { s.ownedGeo.dispose(); s.ownedGeo = null; }
+      if (s.pickGeo) { s.pickGeo.dispose(); s.pickGeo = null; }
       s.mesh.geometry = this.emptyTrailGeo;
+      s.pickMesh.geometry = this.emptyTrailGeo;
     }
+    this.flowDotFlowIds.length = 0;
     this.heroTelemetry = null;
+    if (this.flowDotMesh) { this.flowDotMesh.count = 0; this.flowDotMesh.visible = false; }
     if (this.flowArrowPool) { this.flowArrowPool.begin(); this.flowArrowPool.end(); }
     if (this.flowEndPool) { this.flowEndPool.begin(); this.flowEndPool.end(); }
     if (this.flowGatePool) { this.flowGatePool.begin(); this.flowGatePool.end(); }
@@ -3167,8 +3132,10 @@ export class SceneManager implements ISceneManager {
       const lr = this.linkRtMap.get(lid);
       return lr ? (lr.link.medium !== 'pcie' && lr.link.medium !== 'nvlink' && lr.link.medium !== 'smp') : false;
     });
-    const channelRadius = solo ? (anyExternal ? 0.4 : 0.28) : (anyExternal ? 0.3 : 0.19);
-    s.channelRadius = channelRadius;
+    const lineRadius = solo ? (anyExternal ? 0.095 : 0.075) : (anyExternal ? 0.055 : 0.042);
+    s.channelRadius = lineRadius;
+    s.lineRadius = lineRadius;
+    s.dotRadius = lineRadius * (solo ? 1.75 : 1.95);
 
     // Ordered node sequence along the flow route
     const hopLrs: { lr: LinkRuntime; ab: boolean; linkId: string }[] = [];
@@ -3209,18 +3176,17 @@ export class SceneManager implements ISceneManager {
     // rise above server top frame rails (~2.48) and switch fan rotors so the pipe never enters an enclosure.
     const safeNodeY = (rt: DeviceRuntime, k: number): number => {
       const top = deviceTopY(rt);
-      if (rt.isExternalSwitch || rt.device.kind === 'sm') return top + channelRadius + 0.72;
-      if (nodeTouchesExt[k]) return Math.max(top + channelRadius + 0.4, 3.3);
-      return top + channelRadius + 0.42;
+      if (rt.isExternalSwitch || rt.device.kind === 'sm') return top + lineRadius + 0.26;
+      if (nodeTouchesExt[k]) return Math.max(top + lineRadius + 0.25, 2.85);
+      return top + lineRadius + 0.24;
     };
 
-    // Parallel channel lanes use a CONSTANT world-space offset per channel slot (never rotated by local tangent).
-    // Therefore flows that merge through or cross above the same switch always land on a fixed, ordered grid of
-    // non-overlapping pipe positions; risers connect each device top to its exact pipe gate diagonally if needed.
+    // Parallel flow lines use a CONSTANT world-space offset per slot (never rotated by local tangent):
+    // tight side-by-side bundles above shared switches, never merging into one line.
     const isExtFlow = anyExternal;
-    const offX = solo ? 0 : (slotIdx - (visCount - 1) / 2) * (isExtFlow ? 1.7 : 0.68);
-    const offZ = solo ? 0 : (slotIdx - (visCount - 1) / 2) * (isExtFlow ? 0.7 : 0.25);
-    const offY = solo ? 0 : slotIdx * 0.34;
+    const offX = solo ? 0 : (slotIdx - (visCount - 1) / 2) * (isExtFlow ? 0.55 : 0.32);
+    const offZ = solo ? 0 : (slotIdx - (visCount - 1) / 2) * (isExtFlow ? 0.24 : 0.12);
+    const offY = solo ? 0 : slotIdx * 0.16;
     const nodePts: THREE.Vector3[] = nodeRts.map((rt, k) => new THREE.Vector3(
       rt.pos.x + offX,
       safeNodeY(rt, k) + offY,
@@ -3240,7 +3206,7 @@ export class SceneManager implements ISceneManager {
         const med = hopLrs[k].lr.link.medium;
         const isInternalSeg = med === 'pcie' || med === 'nvlink' || med === 'smp';
         const hd = Math.hypot(B.x - A.x, B.z - A.z);
-        const arch = isInternalSeg ? Math.min(0.32, hd * 0.06) : Math.min(1.8, hd * 0.09);
+        const arch = isInternalSeg ? Math.min(0.25, hd * 0.05) : Math.min(1.2, hd * 0.07);
         // Quadratic bezier with elevated control point: convex combination guarantees y >= min(A.y, B.y) everywhere
         const ctrlX = (A.x + B.x) * 0.5, ctrlY = Math.max(A.y, B.y) + arch * 2, ctrlZ = (A.z + B.z) * 0.5;
         const startIdx = pts.length - 1;
@@ -3292,34 +3258,25 @@ export class SceneManager implements ISceneManager {
       segs.push({ linkId: se.linkId, ab: se.ab, u0, u1, fromLabel: se.fromLabel, toLabel: se.toLabel });
     }
 
-    // Precompute hop gate rings (at u positions of every hop node) and patch-cord risers down to each device
-    const hopGates: { pos: THREE.Vector3; quat: THREE.Quaternion; kind: 'portal' | 'hop'; u: number }[] = [];
-    const risers: { mid: THREE.Vector3; quat: THREE.Quaternion; len: number }[] = [];
-    const upAxis = new THREE.Vector3(0, 1, 0);
-    for (let k = 0; k < nodePtIdx.length && k < nodeRts.length; k++) {
-      const u = arcFractionAt(nodePtIdx[k]);
-      const pos = curve.getPointAt(u);
-      const tan = curve.getTangentAt(u).normalize();
-      if (tan.lengthSq() < 1e-8) tan.set(0, 0, 1);
-      const quat = new THREE.Quaternion().setFromUnitVectors(_zAxis, tan);
-      const isEnd = k === 0 || k === nodePtIdx.length - 1;
-      hopGates.push({ pos, quat, kind: isEnd ? 'portal' : 'hop', u });
-
-      const rt = nodeRts[k];
-      const baseY = deviceTopY(rt) - 0.04;
-      const from = new THREE.Vector3(rt.pos.x, baseY, rt.pos.z);
-      const to = new THREE.Vector3(pos.x, pos.y - channelRadius * 0.85, pos.z);
-      const dir = to.clone().sub(from);
-      const len = dir.length();
-      if (len > 0.12) {
-        const rQuat = new THREE.Quaternion().setFromUnitVectors(upAxis, dir.clone().divideScalar(len));
-        const mid = from.clone().add(to).multiplyScalar(0.5);
-        risers.push({ mid, quat: rQuat, len });
-      }
+    const radialSegs = 8;
+    const tubularSegs = Math.min(240, Math.max(48, pts.length * 3));
+    const geo = new THREE.TubeGeometry(curve, tubularSegs, lineRadius, radialSegs, false);
+    const vCount = geo.attributes.position.count;
+    const colArr = new Float32Array(vCount * 3);
+    const baseCol = cachedColor(fv.color);
+    for (let vi = 0; vi < vCount; vi++) {
+      colArr[vi * 3] = baseCol.r;
+      colArr[vi * 3 + 1] = baseCol.g;
+      colArr[vi * 3 + 2] = baseCol.b;
     }
+    geo.setAttribute('color', new THREE.BufferAttribute(colArr, 3));
 
-    const tubularSegs = Math.min(260, Math.max(48, pts.length * 3));
-    const geo = new THREE.TubeGeometry(curve, tubularSegs, channelRadius, 16, false);
+    // Detached fat invisible pick proxy so a thin line is easy to click into solo
+    const pickGeo = new THREE.TubeGeometry(curve, Math.min(120, tubularSegs), solo ? 0.85 : 0.6, 4, false);
+    if (s.pickGeo) s.pickGeo.dispose();
+    s.pickGeo = pickGeo;
+    s.pickMesh.geometry = pickGeo;
+    s.pickMesh.userData.flowId = fv.id;
 
     if (s.ownedGeo) s.ownedGeo.dispose();
     s.ownedGeo = geo;
@@ -3327,20 +3284,28 @@ export class SceneManager implements ISceneManager {
     s.curve = curve;
     s.segMap = segMap;
     s.segs = segs;
+    s.segFactor.clear();
+    s.segKind.clear();
+    s.segHold.clear();
+    s.segAlert.clear();
+    s.segPausedPrio.clear();
+    s.dotCount = solo ? 16 : 10;
+    for (let d = 0; d < 16; d++) {
+      s.dotU[d] = (d / s.dotCount + slotIdx * 0.037) % 1;
+    }
+    s.trackU = s.trackU % 1;
+    s.tubularSegs = tubularSegs;
+    s.lineColorDirty = true;
     s.speedFactor = 1;
     s.alertAmt = 0;
     s.blockKind = 'none';
     s.pausedPriority = undefined;
-    s.pfcHoldLinkId = null;
-    s.pfcHoldTimer = 0;
-    s.hopGates = hopGates;
-    s.risers = risers;
     s.flowId = fv.id;
     s.linkSeq = fv.pathLinkIds;
     s.flowCount = visCount;
     s.ox = 0; s.oz = 0;
-    s.travelSec = Math.max(5.5, Math.min(12, curve.getLength() / 6.5));
-    s.cycleT = (slotIdx * 0.83) % s.travelSec;
+    s.travelSec = Math.max(3.8, Math.min(8.5, curve.getLength() / 7.5));
+    s.cycleT = 0;
   }
 
   private updateFlowTrails(dtReal: number, simState: SimRenderState, ui: SceneUiState): void {
@@ -3358,13 +3323,15 @@ export class SceneManager implements ISceneManager {
       this.activeTrailsByFlowId.clear();
       this.lastSoloCameraFlowId = null;
       this.heroTelemetry = null;
-      for (const s of this.flowTrailPool) { s.mesh.visible = false; s.particleGroup.visible = false; }
+      this.flowDotMesh.count = 0;
+      this.flowDotMesh.visible = false;
+      for (const s of this.flowTrailPool) { s.mesh.visible = false; s.pickMesh.visible = false; }
       return;
     }
     this.flowTrailGroup.visible = true;
 
     const fvs = simState.flowVisuals || [];
-    // Prioritize user-initiated P2P / verbs / collective flows over auto background & incast floods; cap 6 glass channels
+    // Prioritize user-initiated P2P / verbs / collective flows over auto background & incast floods; cap 6 flow lines
     const prio = (k: string) => (k === 'p2p' || k === 'verbs' ? 0 : k === 'collective' ? 1 : k === 'background' ? 3 : 2);
     const ordered = fvs
       .map((f, idx) => ({ f, idx }))
@@ -3377,14 +3344,20 @@ export class SceneManager implements ISceneManager {
     const scaleTime = Math.max(0, Number.isFinite(ui.particleFlowScale) ? ui.particleFlowScale : 1);
     const defaultPfcPrio = this.topology?.policy.pfcPriority ?? 3;
     const pfcEnabled = this.topology?.policy.pfcEnabled ?? true;
+    const dtFlow = dtReal * scaleTime;
+
+    let dotIdx = 0;
+    const dotCap = this.flowDotMesh.instanceMatrix.count;
+    const _identQ = this.flowArrowQuat.identity();
 
     for (let i = 0; i < this.flowTrailPool.length; i++) {
       const s = this.flowTrailPool[i];
       const fv = list[i];
       if (!fv) {
         s.mesh.visible = false;
-        s.particleGroup.visible = false;
+        s.pickMesh.visible = false;
         s.mesh.userData.flowId = undefined;
+        s.pickMesh.userData.flowId = undefined;
         continue;
       }
       const needBuild = s.flowId !== fv.id || s.linkSeq !== fv.pathLinkIds || s.flowCount !== visCount || !s.curve || s.mesh.userData.lastSolo !== Boolean(ui.soloFlowId);
@@ -3392,170 +3365,177 @@ export class SceneManager implements ISceneManager {
         this.rebuildFlowTrailSlot(s, fv, i, visCount, Boolean(ui.soloFlowId));
         s.mesh.userData.lastSolo = Boolean(ui.soloFlowId);
       }
-      if (!s.curve) { s.mesh.visible = false; s.particleGroup.visible = false; continue; }
+      if (!s.curve) { s.mesh.visible = false; s.pickMesh.visible = false; continue; }
 
-      // Translucent Fresnel glass channel conduit (crisp rim, clear center, glossy highlight)
-      s.mat.uniforms.uColor.value.set(fv.color);
-      s.mat.uniforms.uOpacity.value = ui.soloFlowId ? 0.34 : 0.32;
+      s.mat.color.set(0xffffff); // vertexColors carry exact flow color (+ local congestion hotspot tint)
       s.mesh.visible = true;
+      s.pickMesh.visible = true;
       s.mesh.userData.flowId = fv.id;
+      s.pickMesh.userData.flowId = fv.id;
+      this.activeTrailsByFlowId.set(fv.id, s);
 
-      // Congestion-aware hero journey: local pace on the current link segment responds to real PFC pause (for this flow's
-      // priority), IB credits, queue/utilization congestion and link status. Sim pause (particleFlowScale=0) still freezes position.
-      const holdSec = 0.9;
-      const cycleSec = s.travelSec + holdSec;
-      const travelingBefore = s.cycleT < s.travelSec;
-      const uNow = travelingBefore ? Math.max(0, Math.min(1, s.cycleT / s.travelSec)) : 1;
-      let segIdx = s.segs.findIndex((sg) => uNow >= sg.u0 - 1e-4 && uNow <= sg.u1 + 1e-4);
-      if (segIdx < 0 && s.segs.length > 0) {
-        let bestD = Infinity;
-        for (let k = 0; k < s.segs.length; k++) {
-          const d = Math.abs(uNow - (s.segs[k].u0 + s.segs[k].u1) * 0.5);
-          if (d < bestD) { bestD = d; segIdx = k; }
-        }
-      }
-      const seg = segIdx >= 0 ? s.segs[segIdx] : null;
-
-      let targetFactor = 1;
-      let kind: HeroBlockKind = 'none';
-      let pausedPriority: number | undefined = undefined;
-      if (travelingBefore && seg) {
-        const lr = this.linkRtMap.get(seg.linkId);
+      // 1) Compute per-segment speed multiplier & alert level ONCE per frame from real link metrics
+      for (const sg of s.segs) {
+        const lr = this.linkRtMap.get(sg.linkId);
         const pace = computeSegmentPace({
           medium: lr?.link.medium ?? 'ib',
           status: lr?.link.status ?? 'up',
-          metric: simState.linkMetrics[seg.linkId],
-          isAB: seg.ab,
+          metric: simState.linkMetrics[sg.linkId],
+          isAB: sg.ab,
           flowPriority: fv.priority ?? defaultPfcPrio,
           pfcEnabled,
           visualTimeSec: this.visualTime,
         });
-        targetFactor = pace.factor;
-        kind = pace.kind;
-        pausedPriority = pace.pausedPriority;
+        let targetF = pace.factor;
+        let kind: HeroBlockKind = pace.kind;
+        const prioVal = pace.pausedPriority ?? (fv.priority ?? defaultPfcPrio);
 
-        // Backpressure hysteresis hold: refresh a 0.85s hold window on every PAUSE observation on this link segment.
-        // Sustained congestion with rapid XON/XOFF oscillation keeps the hero parked & readable; only a link that stays
-        // genuinely free of PFC pauses for 0.85s releases the particle to accelerate again.
-        if (kind === 'pfc') {
-          s.pfcHoldLinkId = seg.linkId;
-          s.pfcHoldTimer = 0.85;
-        } else if (s.pfcHoldLinkId !== seg.linkId) {
-          s.pfcHoldTimer = 0;
-          s.pfcHoldLinkId = null;
-        } else if (s.pfcHoldTimer > 0) {
-          s.pfcHoldTimer = Math.max(0, s.pfcHoldTimer - dtReal);
+        let hold = s.segHold.get(sg.linkId) ?? 0;
+        if (kind === 'pfc') hold = 0.85;
+        else if (hold > 0) hold = Math.max(0, hold - dtReal);
+        s.segHold.set(sg.linkId, hold);
+        if (hold > 0 && kind !== 'down') { targetF = 0; kind = 'pfc'; }
+
+        const prevF = s.segFactor.get(sg.linkId) ?? targetF;
+        const braking = targetF < prevF;
+        let f = prevF + (targetF - prevF) * (1 - Math.exp(-dtReal * (braking ? 18 : 5)));
+        if (targetF === 0 && f < 0.012) f = 0;
+        s.segFactor.set(sg.linkId, f);
+        s.segKind.set(sg.linkId, kind);
+        s.segPausedPrio.set(sg.linkId, prioVal);
+
+        const targetA = kind === 'none' ? 0 : (kind === 'queue' ? Math.max(0, Math.min(1, (0.65 - f) * 2.5)) : 1);
+        const prevA = s.segAlert.get(sg.linkId) ?? 0;
+        let a = prevA + (targetA - prevA) * (1 - Math.exp(-dtReal * 9));
+        if (a < 0.005) a = 0;
+        s.segAlert.set(sg.linkId, a);
+      }
+
+      const findSegIdx = (u: number): number => {
+        let idx = s.segs.findIndex((sg) => u >= sg.u0 - 1e-4 && u <= sg.u1 + 1e-4);
+        if (idx < 0 && s.segs.length > 0) {
+          let bestD = Infinity;
+          for (let k = 0; k < s.segs.length; k++) {
+            const d = Math.abs(u - (s.segs[k].u0 + s.segs[k].u1) * 0.5);
+            if (d < bestD) { bestD = d; idx = k; }
+          }
         }
-        if (s.pfcHoldTimer > 0 && s.pfcHoldLinkId === seg.linkId && kind !== 'down') {
-          targetFactor = 0;
-          kind = 'pfc';
-          pausedPriority = pausedPriority ?? fv.priority ?? defaultPfcPrio;
-        }
-      } else {
-        s.pfcHoldTimer = 0;
-        s.pfcHoldLinkId = null;
+        return idx;
+      };
+
+      // 2) Advance flowing round dots along the line; each dot moves at its current segment's real pace factor
+      this.flowDotBaseCol.set(fv.color).lerp(_white, 0.42);
+      const dotR = s.dotRadius;
+      const baseDu = dtFlow / Math.max(0.5, s.travelSec);
+      for (let d = 0; d < s.dotCount && dotIdx < dotCap; d++) {
+        const segIdxD = findSegIdx(s.dotU[d]);
+        const segD = segIdxD >= 0 ? s.segs[segIdxD] : null;
+        const fD = segD ? (s.segFactor.get(segD.linkId) ?? 1) : 1;
+        let un = s.dotU[d] + baseDu * fD;
+        un = un % 1; // continuous stream: dots arriving at destination relaunch from source
+        s.dotU[d] = un;
+
+        s.curve.getPointAt(un, this.flowDotPos);
+        const kindD: HeroBlockKind = segD ? (s.segKind.get(segD.linkId) ?? 'none') : 'none';
+        const aD = segD ? (s.segAlert.get(segD.linkId) ?? 0) : 0;
+        const sc = dotR * (1 + 0.15 * aD);
+        this.flowDotScale.set(sc, sc, sc);
+        this.flowDotMat4.compose(this.flowDotPos, _identQ, this.flowDotScale);
+        this.flowDotMesh.setMatrixAt(dotIdx, this.flowDotMat4);
+
+        if (kindD === 'pfc') this.flowDotTmpCol.copy(C_PFC);
+        else if (kindD === 'down') this.flowDotTmpCol.copy(C_DROP);
+        else if (kindD === 'credit') this.flowDotTmpCol.copy(C_AMBER);
+        else if (kindD === 'queue') this.flowDotTmpCol.copy(this.flowDotBaseCol).lerp(C_AMBER, Math.min(1, aD * 0.85));
+        else this.flowDotTmpCol.copy(this.flowDotBaseCol);
+        this.flowDotMesh.setColorAt(dotIdx, this.flowDotTmpCol);
+        this.flowDotFlowIds[dotIdx] = fv.id;
+        dotIdx++;
       }
-      const braking = targetFactor < s.speedFactor;
-      s.speedFactor += (targetFactor - s.speedFactor) * (1 - Math.exp(-dtReal * (braking ? 18 : 4.5)));
-      if (targetFactor === 0 && s.speedFactor < 0.012) s.speedFactor = 0;
-      s.blockKind = kind;
-      s.pausedPriority = pausedPriority;
 
-      s.cycleT += dtReal * scaleTime * s.speedFactor;
-      if (s.cycleT >= cycleSec) {
-        s.cycleT = s.cycleT % cycleSec;
-        s.speedFactor = 1;
-      }
-
-      let u = 0;
-      let sMul = 1;
-      if (s.cycleT < s.travelSec) {
-        u = Math.max(0, Math.min(1, s.cycleT / s.travelSec));
-        if (s.cycleT < 0.35) sMul = 0.45 + 0.55 * (s.cycleT / 0.35); // smooth launch
-      } else {
-        u = 1;
-        const p = Math.max(0, Math.min(1, (s.cycleT - s.travelSec) / holdSec));
-        sMul = 1 + 0.55 * Math.sin(Math.PI * p); // arrival pulse at destination
-      }
-      s.curve.getPointAt(u, s.particlePos);
-      s.particleGroup.position.copy(s.particlePos);
-      s.particleU = u;
-
-      // Blocked hero particle glows & breathes in place while a warning band lights up the glass tube around it
-      const targetAlert = kind === 'none' ? 0 : (kind === 'queue' ? Math.max(0, Math.min(1, (0.65 - s.speedFactor) * 2.5)) : 1);
-      s.alertAmt += (targetAlert - s.alertAmt) * (1 - Math.exp(-dtReal * 9));
-      if (s.alertAmt < 0.005) s.alertAmt = 0;
-      const alertCol = kind === 'pfc' ? C_PFC : (kind === 'down' ? C_DROP : C_AMBER);
-
-      const pr = s.channelRadius * 0.56; // ball fits INSIDE glass channel with visible margin around it
-      s.ball.scale.setScalar(pr * sMul);
-      s.halo.scale.setScalar(pr * (5.8 + 1.2 * s.alertAmt) * sMul);
-      s.ballMat.color.set(fv.color).lerp(_white, 0.72).lerp(alertCol, s.alertAmt * 0.88);
-      s.haloMat.color.set(fv.color).lerp(_white, 0.12).lerp(alertCol, s.alertAmt);
-      const baseHaloOp = 0.95 * Math.min(1, sMul);
-      const pulseHaloOp = 0.55 + 0.4 * (0.5 + 0.5 * Math.sin(this.visualTime * 8));
-      s.haloMat.opacity = Math.min(1, baseHaloOp * (1 - s.alertAmt) + pulseHaloOp * s.alertAmt);
-      s.mat.uniforms.uAlertPos.value.copy(s.particlePos);
-      s.mat.uniforms.uAlertColor.value.copy(alertCol);
-      s.mat.uniforms.uAlertAmt.value = s.alertAmt * (0.8 + 0.18 * Math.sin(this.visualTime * 8));
-      s.particleGroup.visible = true;
+      // 3) Tracked reference point for follow camera & hero telemetry (also uses segment pace so UI follows real congestion)
+      const trackSegIdx = findSegIdx(s.trackU);
+      const segT = trackSegIdx >= 0 ? s.segs[trackSegIdx] : null;
+      const fT = segT ? (s.segFactor.get(segT.linkId) ?? 1) : 1;
+      s.trackU = (s.trackU + baseDu * fT) % 1;
+      s.particleU = s.trackU;
+      s.curve.getPointAt(s.trackU, s.particlePos);
+      s.speedFactor = segT ? (s.segFactor.get(segT.linkId) ?? 1) : 1;
+      s.blockKind = segT ? (s.segKind.get(segT.linkId) ?? 'none') : 'none';
+      s.alertAmt = segT ? (s.segAlert.get(segT.linkId) ?? 0) : 0;
+      s.pausedPriority = segT ? s.segPausedPrio.get(segT.linkId) : undefined;
 
       if (i === 0) {
-        const arrived = s.cycleT >= s.travelSec;
         this.heroTelemetry = {
           flowId: fv.id,
-          progress: u,
-          arriving: arrived,
-          hopIndex: arrived ? s.segs.length : Math.max(0, segIdx),
+          progress: s.trackU,
+          arriving: false, // continuous round-dot stream wraps seamlessly at destination
+          hopIndex: Math.max(0, trackSegIdx),
           hopCount: s.segs.length,
-          fromLabel: seg ? seg.fromLabel : fv.srcLabel,
-          toLabel: seg ? seg.toLabel : fv.dstLabel,
-          linkId: arrived ? null : (seg ? seg.linkId : null),
+          fromLabel: segT ? segT.fromLabel : fv.srcLabel,
+          toLabel: segT ? segT.toLabel : fv.dstLabel,
+          linkId: segT ? segT.linkId : null,
           speedFactor: s.speedFactor,
-          blockKind: arrived ? 'none' : kind,
-          pausedPriority: arrived ? undefined : pausedPriority,
+          blockKind: s.blockKind,
+          pausedPriority: s.pausedPriority,
         };
       }
-      this.activeTrailsByFlowId.set(fv.id, s);
 
-      // Patch-cord risers connecting each hop's physical device up to its channel gate
-      this.flowArrowCol.set(fv.color).multiplyScalar(0.9);
-      for (const r of s.risers) {
-        this.flowRiserPool.pushTRS(r.mid.x, r.mid.y, r.mid.z, 0.042, r.len, 0.042, r.quat, this.flowArrowCol);
+      // 4) Local congestion tint along the line's vertex colors (zero extra meshes/shaders); only touches buffer when needed
+      let maxA = 0;
+      for (const sg of s.segs) maxA = Math.max(maxA, s.segAlert.get(sg.linkId) ?? 0);
+      if (maxA > 0 || s.lineColorDirty) {
+        const colorAttr = s.ownedGeo?.getAttribute('color') as THREE.BufferAttribute | undefined;
+        if (colorAttr) {
+          const arr = colorAttr.array as Float32Array;
+          const ringVerts = 9; // radialSegs(8) + 1
+          const baseC = new THREE.Color(fv.color);
+          for (let vi = 0; vi < colorAttr.count; vi++) {
+            const u = Math.floor(vi / ringVerts) / Math.max(1, s.tubularSegs);
+            const si = s.segs.findIndex((sg) => u >= sg.u0 - 1e-4 && u <= sg.u1 + 1e-4);
+            let w = 0;
+            if (si >= 0) {
+              const sg = s.segs[si];
+              const aS = s.segAlert.get(sg.linkId) ?? 0;
+              if (aS > 0) {
+                const tRel = Math.max(0, Math.min(1, (u - sg.u0) / Math.max(1e-4, sg.u1 - sg.u0)));
+                w = aS * (0.45 + 0.55 * Math.sin(Math.PI * tRel));
+                const kS = s.segKind.get(sg.linkId) ?? 'none';
+                this.lineAlertWarnCol.copy(kS === 'pfc' ? C_PFC : kS === 'down' ? C_DROP : C_AMBER);
+              }
+            }
+            this.flowDotTmpCol.copy(baseC);
+            if (w > 0.001) this.flowDotTmpCol.lerp(this.lineAlertWarnCol, Math.min(1, w));
+            arr[vi * 3] = this.flowDotTmpCol.r;
+            arr[vi * 3 + 1] = this.flowDotTmpCol.g;
+            arr[vi * 3 + 2] = this.flowDotTmpCol.b;
+          }
+          colorAttr.needsUpdate = true;
+        }
+        s.lineColorDirty = maxA > 0;
       }
 
-      // Pipe collars at both ends + hop gate rings at intermediate switches/NICs (ball flies through each ring!)
-      for (const g of s.hopGates) {
-        const gs = g.kind === 'portal' ? s.channelRadius * 1.1 : s.channelRadius * 1.04;
-        this.flowArrowCol.set(fv.color).lerp(_white, g.kind === 'portal' ? 0.6 : 0.3);
-        this.flowGatePool.pushSimple(g.pos.x, g.pos.y, g.pos.z, gs, g.quat, this.flowArrowCol);
-      }
-
-      // Direction chevrons embedded INSIDE the glass pipe on the centerline
-      this.flowArrowCol.set(fv.color).lerp(_white, 0.55);
-      const arrowsU = ui.soloFlowId ? [0.1, 0.24, 0.38, 0.52, 0.66, 0.8, 0.92] : [0.25, 0.5, 0.75];
-      for (const uPos of arrowsU) {
-        const pos = s.curve.getPointAt(uPos, this.flowArrowPos);
-        s.curve.getTangentAt(uPos, this.flowArrowTan).normalize();
-        this.flowArrowQuat.setFromUnitVectors(_zAxis, this.flowArrowTan);
-        const sc = (s.channelRadius / 0.12) * 0.55;
-        this.flowArrowPool.pushTRS(pos.x, pos.y, pos.z, sc, sc, sc, this.flowArrowQuat, this.flowArrowCol);
-      }
-      const portalScale = (s.channelRadius / 0.14) * 0.36;
+      // 5) Subtle endpoint anchor dots only (no gate rings / risers / chevrons — clean line + flowing dots)
+      const endScale = (s.dotRadius * 1.15) / 0.14; // endGeo base radius is 0.14
       s.curve.getPointAt(0, this.flowArrowPos);
-      this.flowArrowCol.set(fv.color).lerp(_white, 0.35);
-      this.flowEndPool.pushSimple(this.flowArrowPos.x, this.flowArrowPos.y, this.flowArrowPos.z, portalScale, this.flowArrowQuat.identity(), this.flowArrowCol);
+      this.flowArrowCol.set(fv.color).lerp(_white, 0.15);
+      this.flowEndPool.pushSimple(this.flowArrowPos.x, this.flowArrowPos.y, this.flowArrowPos.z, endScale, _identQ, this.flowArrowCol);
       s.curve.getPointAt(1, this.flowArrowPos);
-      this.flowEndPool.pushSimple(this.flowArrowPos.x, this.flowArrowPos.y, this.flowArrowPos.z, portalScale, this.flowArrowQuat.identity(), this.flowArrowCol);
+      this.flowEndPool.pushSimple(this.flowArrowPos.x, this.flowArrowPos.y, this.flowArrowPos.z, endScale, _identQ, this.flowArrowCol);
     }
+
+    this.flowDotMesh.count = dotIdx;
+    this.flowDotMesh.visible = dotIdx > 0;
+    this.flowDotMesh.instanceMatrix.needsUpdate = true;
+    if (this.flowDotMesh.instanceColor) this.flowDotMesh.instanceColor.needsUpdate = true;
 
     // Follow-particle camera mode takes precedence over static solo framing
     if (ui.followSoloParticle && ui.soloFlowId) {
-      const fs = this.flowTrailPool.find((sl) => sl.particleGroup.visible && sl.flowId === ui.soloFlowId && sl.curve);
+      const fs = this.flowTrailPool.find((sl) => sl.mesh.visible && sl.flowId === ui.soloFlowId && sl.curve);
       if (fs && fs.curve) {
         this.flightActive = false;
         const p = fs.particlePos;
-        this.followCamPos.set(p.x + 8.5, p.y + 7.2, p.z + 10.5);
+        this.followCamPos.set(p.x + 7.5, p.y + 6.5, p.z + 9.5);
         fs.curve.getTangentAt(fs.particleU, this.flowArrowTan);
         this.followLookTarget.copy(p).addScaledVector(this.flowArrowTan, 1.8);
         this.camera.position.lerp(this.followCamPos, 1 - Math.exp(-dtReal * 4.5));
@@ -3573,7 +3553,7 @@ export class SceneManager implements ISceneManager {
         const span = Math.max(b.max.x - b.min.x, b.max.z - b.min.z, b.max.y - b.min.y);
         const target = new THREE.Vector3(cx, cy, cz);
         const dir = new THREE.Vector3(0.6, 0.68, 0.92).normalize();
-        const dist = Math.max(44, span * 1.85);
+        const dist = Math.max(40, span * 1.65);
         this.startFlight(target.clone().addScaledVector(dir, dist), target, false);
         this.lastSoloCameraFlowId = ui.soloFlowId;
       }

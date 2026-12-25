@@ -890,9 +890,9 @@ export class GameController implements IGameController {
       active: true, stepIndex: 0,
       steps: [
         { title: '第一步：摸一摸机内硬件', body: '在 3D 机箱里点击一块 GPU（右侧出现检查器、本体微发光），看芯片标签找到 CPU/PCIe Switch。左键旋转、滚轮缩放、右键平移。', done: false },
-        { title: '第二步：发起一条数据流', body: '在左侧切到「流量」页，点击「本机 P2P 测试」或「RDMA Write 压测」，看发光小球沿玻璃通道在芯片之间流动。', done: false },
+        { title: '第二步：发起一条数据流', body: '在左侧切到「流量」页，点击「本机 P2P 测试」或「RDMA Write 压测」，看发光圆点沿专属色流线从源流向目的芯片。', done: false },
         { title: '第三步：对比机内直连与绕 DRAM', body: '机内 GPU↔GPU 走直连还是绕 CPU/DRAM，关键看下方「高级机内门禁」里的 ACS P2P Request Redirect（跨机显存直达才是 GPUDirect RDMA）。点「一键切换 ACS 对比」或在门禁面板关闭 ACS Redirect 后再打开，观察路径变化。', done: false },
-        { title: '第四步：抓包解剖', body: '点击玻璃管道里发光的小球（或右侧「协议栈 → 捕获该流真实数据包」按钮）抓真实包；也可切「手动组包实验台」后点击任意字节段查看字段。两种操作都能完成本步。', done: false },
+        { title: '第四步：抓包解剖', body: '点击彩色流线上的发光圆点（或右侧「协议栈 → 捕获该流真实数据包」按钮）抓真实包；也可切「手动组包实验台」后点击任意字节段查看字段。两种操作都能完成本步。', done: false },
         { title: '第五步：像运维一样用命令行', body: '按键盘反引号 ` 打开仿真终端，点底部快捷命令或输入 nvidia-smi topo -m / lspci -tv 查看拓扑矩阵。', done: false },
       ],
     };

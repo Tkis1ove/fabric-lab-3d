@@ -26,14 +26,12 @@ export default function SoloFlowPathCard() {
   const heroHead = !hero ? '' : hero.blockKind === 'pfc'
     ? `⏸ PFC PAUSE 反压刹停（优先级 ${hero.pausedPriority ?? 3}）`
     : hero.blockKind === 'down'
-    ? '⛔ 链路中断 / 抖动 · 小球受阻'
+    ? '⛔ 链路中断 / 抖动 · 圆点受阻'
     : hero.blockKind === 'credit'
     ? '⏸ IB 信用不足 · 节流 / 停发'
     : hero.blockKind === 'queue'
-    ? '🐢 前方拥塞 · 排队减速'
-    : hero.arriving
-    ? '✦ 到达目的端 · 发光脉冲'
-    : '● 通道内畅通飞行'
+    ? '🐢 前方拥塞 · 圆点排队减速'
+    : '● 流线顺畅 · 圆点流动中'
 
   const goHop = (idx: number) => {
     if (nodes.length === 0) return
@@ -89,9 +87,9 @@ export default function SoloFlowPathCard() {
         style={{ marginBottom: 8 }}
         onClick={() => controller.setFollowSoloParticle(!snapshot.followSoloParticle)}
         aria-pressed={snapshot.followSoloParticle}
-        title="开启后镜头跟随通道中的发光粒子一起在通道里旅行（小球遇 PFC/拥塞会真实减速停车，可随时点这里退出）"
+        title="开启后镜头跟随彩色流线上的圆点流一起移动（遇 PFC/拥塞圆点会真实减速停车，可随时点这里退出）"
       >
-        <Video size={12} /> {snapshot.followSoloParticle ? '跟随粒子镜头：已开启（点击退出跟随）' : '跟随粒子镜头：跟着小球在通道里走一遍'}
+        <Video size={12} /> {snapshot.followSoloParticle ? '跟随粒子镜头：已开启（点击退出跟随）' : '跟随粒子镜头：跟着圆点沿流线走一遍'}
       </button>
 
       {hero && (
@@ -155,7 +153,7 @@ export default function SoloFlowPathCard() {
                     <div className="fl-solo-hop__conn-top">
                       <span className="fl-solo-hop__med">{MEDIUM_LABELS[link.medium]}</span>
                       <span>{formatGbps(link.speedGbps, 'Gb/s')}</span>
-                      {particleHere ? <b style={{ color: heroTone, fontSize: 10, marginLeft: 'auto' }}>● 小球在此</b> : <b className="fl-solo-hop__util">利用率 {link.utilPct}%</b>}
+                      {particleHere ? <b style={{ color: heroTone, fontSize: 10, marginLeft: 'auto' }}>● 圆点在此</b> : <b className="fl-solo-hop__util">利用率 {link.utilPct}%</b>}
                     </div>
                     <div className="fl-solo-hop__conn-bottom">
                       {link.paused ? <span className="fl-solo-hop__bad">PFC 暂停中</span> : link.status !== 'up' ? <span className="fl-solo-hop__bad">{link.status.toUpperCase()}</span> : <span>队列 {formatNum(link.queueMb, 2)} MB · 利用率 {link.utilPct}%</span>}

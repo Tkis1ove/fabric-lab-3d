@@ -256,7 +256,7 @@ export default function TrafficPanel() {
             }}
           >
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 }}>
-              <strong style={{ fontSize: 10.5, fontWeight: 600, color: '#9ee7dc' }}>玻璃通道颜色对照（点色卡进单流）</strong>
+              <strong style={{ fontSize: 10.5, fontWeight: 600, color: '#9ee7dc' }}>流线颜色对照（点色卡进单流）</strong>
               <span style={{ fontSize: 9.5, color: '#7f96b5' }}>最多 6 管</span>
             </div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
@@ -268,7 +268,7 @@ export default function TrafficPanel() {
                     key={f.id}
                     type="button"
                     aria-pressed={isSolo}
-                    aria-label={isSolo ? `恢复全部流 ${shortPair}` : `聚焦玻璃通道 ${shortPair}`}
+                    aria-label={isSolo ? `恢复全部流 ${shortPair}` : `聚焦流线 ${shortPair}`}
                     onClick={() => controller.toggleSoloFlow(f.id)}
                     title={`${f.label} · ${f.statusText}${isSolo ? '（已聚焦，点击恢复全部流）' : '（点击进入单流聚焦）'}`}
                     style={{
@@ -311,16 +311,16 @@ export default function TrafficPanel() {
             </div>
             {activeFlows.length > 6 && (
               <div style={{ fontSize: 9.5, color: '#94a3b8', lineHeight: 1.35, marginTop: 4 }}>
-                3D 当前显示前 6 条玻璃通道（优先 P2P/Verbs），其余流已折叠；点下面单流聚焦或停止部分流量可查看。
+                3D 当前显示前 6 条彩色流线（优先 P2P/Verbs），其余流已折叠；点下面单流聚焦或停止部分流量可查看。
               </div>
             )}
           </div>
         )}
         {snapshot.heatmapMode === 'flow' && (
           <details className="fl-story-details" style={{ marginTop: 5 }}>
-            <summary style={{ fontSize: 10.5 }}>玻璃管道与粒子状态说明</summary>
+            <summary style={{ fontSize: 10.5 }}>彩色流线与圆点流说明</summary>
             <div className="fl-flow-color-note" style={{ marginTop: 4 }}>
-              每条流一根专属色玻璃通道：发光小球从源端沿管走到目的端并发光脉冲（随暂停/倍速联动，暂停即冻在管内观察）。遇 PFC PAUSE 或 IB 信用耗尽小球会真实刹停、管和球亮红/琥珀警示，拥塞排队会减速，解除后从原地加速冲出。管上圆环 = 途经设备门环，细竖线连到对应硬件；共享链路自动并排分道，最多 6 条优先手动流。点管道进单流，「跟随粒子镜头」可跟拍全程。
+              每条活跃流一根专属色细线，发光圆点从源端沿流向目的持续流动（随暂停/倍速联动，暂停即冻住）。圆点走到哪段就读哪段真实链路状态：PFC 反压时圆点在对应段刹停排队并变珊瑚红、该段线体同步染色；IB 信用耗尽或队列拥塞时减速并呈琥珀色，链路断连变红；解除后加速冲出。点细线进单流，点发光圆点直接抓包，「跟随粒子镜头」可跟拍流线。
             </div>
           </details>
         )}

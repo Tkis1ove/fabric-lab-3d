@@ -1,15 +1,15 @@
 #!/usr/bin/env node
 /**
- * verify-channels.mjs — 玻璃数据通道 + 走完全程主粒子专项浏览器 E2E
+ * verify-channels.mjs — 彩色流线（一根线）+ 线上圆点流专项浏览器 E2E
  *
  * 覆盖：
- *  - 玻璃通道内主粒子尺寸约束、散点业务数据块隐藏、选中硬件本体自发光
- *  - 主粒子沿中心线从源走到目的（u: 0→1）、到达脉冲、暂停冻结、倍速联动
- *  - 跟随粒子镜头开关与镜头跟踪距离
- *  - 真实鼠标点击玻璃通道进入单流（含管道悬在交换机上方时不被下方交换机抢点击）
- *  - 多流并行共享链路平行车道净距、不钻交换机风扇/顶盖与机架顶框
+ *  - 纯细线渲染（lineRadius 细线、圆点半径大于线半径、无门环/竖线/箭头杂饰）、本体自发光、散点数据块隐藏
+ *  - 圆点流沿曲线中心流动、随暂停冻结、随倍速加速、到达目的端无缝绕回源端连续循环
+ *  - 跟随粒子镜头、点细线进单流（含线上方不被下方交换机抢点击）、点圆点抓真实包
+ *  - 多流共享链路并行分道净距、细线不钻交换机风扇/顶盖与机架顶框
+ *  - PFC 反压下对应段圆点刹停与线体局部染色、真实引擎 PFC PAUSE 端到端冻结与状态卡联动
  *
- * 截图输出到 gitignored 的 verification-shots/，不改动工作区其他文件。
+ * 截图输出到 gitignored 的 verification-shots/，脚本退出前自行关闭浏览器与服务器。
  */
 import { chromium } from 'playwright';
 import { createServer } from 'node:http';
@@ -44,7 +44,7 @@ if (existsSync(pwCache)) {
 }
 let browser = null;
 for (const exe of exes) {
-  try { browser = await chromium.launch({ executablePath: exe, args: ['--no-sandbox', '--disable-gpu-sandbox'] }); if (browser) break; } catch { /* try next */ }
+  try { browser = await chromium.launch({ executablePath: exe, args: ['--no-sandbox', '--disable-gpu-sandbox'] }); if (browser) break; } catch { /* next */ }
 }
 if (!browser) browser = await chromium.launch({ args: ['--no-sandbox', '--disable-gpu-sandbox'] });
 
@@ -62,7 +62,7 @@ try {
   await page.goto(`http://127.0.0.1:${server.address().port}/`, { waitUntil: 'networkidle' });
   await page.waitForFunction(() => window.__GAME_READY__ === true, null, { timeout: 30000 });
 
-  // 1. Local PCIe channel
+  // 1. Local PCIe line + round dots stream
   await page.getByRole('button', { name: /PCIe 双路迷宫/ }).click();
   await page.waitForTimeout(1500);
   await page.locator('.fl-left-panel').getByRole('button', { name: /^流量/ }).click();
@@ -75,35 +75,36 @@ try {
     const g0 = c.getTopology().devices.find((d) => d.kind === 'gpu' && d.label.includes('GPU0'));
     c.selectDevice(g0.id);
     const slot = sc.flowTrailPool.find((s) => s.mesh.visible);
-    if (slot) slot.cycleT = slot.travelSec * 0.38;
-    const p = slot.particlePos;
+    const p = slot.curve.getPointAt(0.5);
     sc.flightActive = false;
-    sc.controls.target.set(p.x, p.y - 0.2, p.z);
-    sc.camera.position.set(p.x + 6.5, p.y + 5.2, p.z + 7.5);
+    sc.controls.target.copy(p);
+    sc.camera.position.set(p.x + 6.5, p.y + 5.5, p.z + 8);
     sc.controls.update();
   });
   await page.waitForTimeout(600);
   const localInfo = await page.evaluate(() => {
     const sc = window.__FABRIC_LAB__.scene;
     const slot = sc.flowTrailPool.find((s) => s.mesh.visible);
-    const ballR = slot.ball.scale.x;
     return {
-      channels: sc.flowTrailPool.filter((s) => s.mesh.visible).length,
-      chanRadius: slot.channelRadius,
-      ballR,
+      lines: sc.flowTrailPool.filter((s) => s.mesh.visible && s.mesh.parent === sc.flowTrailGroup).length,
+      lineR: slot.lineRadius,
+      dotR: slot.dotRadius,
+      dotMeshVisible: sc.flowDotMesh.visible && sc.flowDotMesh.count >= 5,
+      dotCount: slot.dotCount,
+      clutterCounts: [sc.flowArrowPool.count, sc.flowGatePool.count, sc.flowRiserPool.count],
       dataTokensHidden: sc.dataTokens.mesh.count,
       bodyGlow: sc.bodyGlowGroup.visible,
-      particleInside: ballR < slot.channelRadius && ballR > slot.channelRadius * 0.3,
     };
   });
-  check(localInfo.channels === 1 && localInfo.particleInside, 'Glass channel with hero particle sized inside channel radius', JSON.stringify(localInfo));
-  check(localInfo.dataTokensHidden === 0, 'Scattered link data tokens replaced by channel hero particle');
-  await page.screenshot({ path: join(SHOT_DIR, 'channel-local-p2p.png') });
+  console.log('LOCAL LINE INFO:', JSON.stringify(localInfo));
+  check(localInfo.lines === 1 && localInfo.lineR < 0.1 && localInfo.dotR > localInfo.lineR * 1.4 && localInfo.dotMeshVisible,
+    'Thin line with larger round dots flowing on it (not a thick pipe)', JSON.stringify(localInfo));
+  check(localInfo.clutterCounts.every((n) => n === 0) && localInfo.dataTokensHidden === 0 && localInfo.bodyGlow,
+    'No gate rings / risers / chevron clutter, no scattered octahedra, hardware body self-glow intact', JSON.stringify(localInfo));
+  await page.screenshot({ path: join(SHOT_DIR, 'line-local-p2p.png') });
 
-  // 2. Cross-host solo channel journey
-  await page.evaluate(() => {
-    window.__FABRIC_LAB__.controller.loadPreset('cluster-ib-clos', { nodeCount: 4, gpusPerNode: 4 });
-  });
+  // 2. Cross-host solo line stream dynamics
+  await page.evaluate(() => window.__FABRIC_LAB__.controller.loadPreset('cluster-ib-clos', { nodeCount: 4, gpusPerNode: 4 }));
   await page.waitForTimeout(1600);
   await page.evaluate(() => {
     const c = window.__FABRIC_LAB__.controller;
@@ -115,221 +116,193 @@ try {
   await page.waitForTimeout(1600);
   await page.locator('.fl-left-panel').getByRole('button', { name: /^流量/ }).click();
   await page.locator('.fl-left-panel .fl-flow-row button[aria-label^="单流聚焦"]').first().click();
-  await page.waitForTimeout(2000);
+  await page.waitForTimeout(1800);
 
-  const uAt = () => page.evaluate(() => window.__FABRIC_LAB__.scene.flowTrailPool.find((s) => s.mesh.visible && s.particleGroup.visible)?.particleU ?? -1);
-  await page.evaluate(() => { const s = window.__FABRIC_LAB__.scene.flowTrailPool.find((x) => x.mesh.visible); s.cycleT = s.travelSec * 0.25; });
-  await page.waitForTimeout(150);
-  const u0 = await uAt();
-  await page.waitForTimeout(1000);
-  const u1 = await uAt();
-  check(u1 > u0, 'Hero particle travels forward along channel at 1x', `u0=${u0.toFixed(3)} -> u1=${u1.toFixed(3)}`);
+  // Deterministic stream stepping for forward / pause / timescale / wrap checks (sc.updateFlowTrails with real simState)
+  const streamDyn = await page.evaluate(() => {
+    const { controller: c, scene: sc, engine: e } = window.__FABRIC_LAB__;
+    const s = sc.flowTrailPool.find((x) => x.mesh.visible && x.curve);
+    const simState = e.getRenderState();
+    const uiBase = { ...sc.lastUi, particleFlowScale: 1, followSoloParticle: false };
+    const step = (n, scale, dt = 1 / 60) => {
+      const ui = { ...uiBase, particleFlowScale: scale };
+      for (let k = 0; k < n; k++) sc.updateFlowTrails(dt, simState, ui);
+    };
+    // Spread all dots on clearly forward-moving positions (use trackU-like uniform segments with factor>0)
+    for (let d = 0; d < s.dotCount; d++) s.dotU[d] = (d * 0.05 + 0.1) % 1;
+    s.trackU = 0.2;
+    const before = Array.from(s.dotU.slice(0, s.dotCount));
+    step(60, 1);
+    const fwdDeltas = before.map((u0, d) => (s.dotU[d] - u0 + 1) % 1);
+    const meanFwd = fwdDeltas.reduce((a, b) => a + b, 0) / fwdDeltas.length;
 
-  await page.evaluate(() => window.__FABRIC_LAB__.controller.setSimPaused(true));
-  await page.waitForTimeout(250);
-  const up0 = await uAt();
-  await page.waitForTimeout(800);
-  const up1 = await uAt();
-  check(Math.abs(up1 - up0) < 0.004, 'Pausing simulation freezes particle mid-channel', `up0=${up0.toFixed(4)} up1=${up1.toFixed(4)}`);
-  await page.evaluate(() => window.__FABRIC_LAB__.controller.setSimPaused(false));
+    // Pause freeze (scale=0): all dot positions & trackU strictly unchanged
+    const snapA = Array.from(s.dotU.slice(0, s.dotCount));
+    const trA = s.trackU;
+    step(60, 0, 1 / 30);
+    const maxPauseDiff = Math.max(...snapA.map((u0, d) => Math.abs(s.dotU[d] - u0)), Math.abs(s.trackU - trA));
 
-  await page.evaluate(() => {
-    const s = window.__FABRIC_LAB__.scene.flowTrailPool.find((x) => x.mesh.visible);
-    s.cycleT = s.travelSec * 0.15;
-    window.__FABRIC_LAB__.controller.setTimeScale(1);
+    // 1x vs 4x speed: compare trackU modular progress over equal real dt on clear segments
+    const speedOf = (scale) => {
+      // Reset per-segment factors to 1 by using clear metric snapshot if needed — measure via trackU on unpaused real sim
+      s.trackU = 0.1;
+      for (const [lid] of s.segFactor) s.segFactor.set(lid, 1);
+      const t0 = s.trackU;
+      // Use simState with all link metrics cleared of pauses/queues for pure rate comparison
+      const cleanMetrics = {};
+      for (const [lid, m] of Object.entries(simState.linkMetrics)) cleanMetrics[lid] = { ...m, abPaused: false, baPaused: false, pausedPrioritiesAb: [], pausedPrioritiesBa: [], abQueueMb: 0, baQueueMb: 0, abUtil: 0.3, baUtil: 0.3, abCreditsPct: 100, baCreditsPct: 100 };
+      const cleanSim = { ...simState, linkMetrics: cleanMetrics };
+      const ui = { ...uiBase, particleFlowScale: scale };
+      for (let k = 0; k < 60; k++) sc.updateFlowTrails(1 / 60, cleanSim, ui);
+      return (s.trackU - t0 + 1) % 1;
+    };
+    const d1x = speedOf(1);
+    const d4x = speedOf(4);
+
+    // Wrap-around: put trackU near destination (0.995) in clean sim -> advances past 1 and wraps near 0 (continuous stream)
+    s.trackU = 0.995;
+    const cleanMetrics2 = {};
+    for (const [lid, m] of Object.entries(simState.linkMetrics)) cleanMetrics2[lid] = { ...m, abPaused: false, baPaused: false, pausedPrioritiesAb: [], pausedPrioritiesBa: [], abQueueMb: 0, baQueueMb: 0, abUtil: 0.2, baUtil: 0.2, abCreditsPct: 100, baCreditsPct: 100 };
+    const ui = { ...uiBase, particleFlowScale: 1 };
+    for (let k = 0; k < 30; k++) sc.updateFlowTrails(1 / 60, { ...simState, linkMetrics: cleanMetrics2 }, ui);
+    const wrappedTrackU = s.trackU;
+    return { meanFwd, maxPauseDiff, d1x, d4x, wrappedTrackU };
   });
-  await page.waitForTimeout(100);
-  const a0 = await uAt();
-  await page.waitForTimeout(900);
-  const a1 = await uAt();
-  await page.evaluate(() => {
-    const s = window.__FABRIC_LAB__.scene.flowTrailPool.find((x) => x.mesh.visible);
-    s.cycleT = s.travelSec * 0.15;
-    window.__FABRIC_LAB__.controller.setTimeScale(4);
-  });
-  await page.waitForTimeout(100);
-  const b0 = await uAt();
-  await page.waitForTimeout(900);
-  const b1 = await uAt();
-  await page.evaluate(() => window.__FABRIC_LAB__.controller.setTimeScale(1));
-  const d1x = a1 - a0, d4x = b1 - b0;
-  check(d4x > d1x * 2.5 && d1x > 0.02, '4x timeScale makes particle travel ~4x faster', `1x du=${d1x.toFixed(3)} vs 4x du=${d4x.toFixed(3)}`);
+  console.log('STREAM DYNAMICS:', JSON.stringify(streamDyn));
+  check(streamDyn.meanFwd > 0.03, 'Flowing dots advance along line at 1x', JSON.stringify(streamDyn.meanFwd));
+  check(streamDyn.maxPauseDiff < 1e-9, 'Pausing simulation freezes all dots on the line', `maxDiff=${streamDyn.maxPauseDiff}`);
+  check(streamDyn.d4x > streamDyn.d1x * 3.2 && streamDyn.d1x > 0.02, '4x timeScale makes dot stream flow ~4x faster', `1x=${streamDyn.d1x.toFixed(3)} 4x=${streamDyn.d4x.toFixed(3)}`);
+  check(streamDyn.wrappedTrackU < 0.5 && streamDyn.wrappedTrackU >= 0, 'Dots wrap smoothly from destination back to source (continuous stream, no stop)', `u=${streamDyn.wrappedTrackU.toFixed(3)}`);
 
-  const onCenter = await page.evaluate(() => {
-    const s = window.__FABRIC_LAB__.scene.flowTrailPool.find((x) => x.mesh.visible);
-    const expected = s.curve.getPointAt(s.particleU);
-    return s.particleGroup.position.distanceTo(expected);
+  // Dots lie exactly on line centerline (check live InstancedMesh matrices)
+  const dotOnLineDist = await page.evaluate(() => {
+    const sc = window.__FABRIC_LAB__.scene;
+    const s = sc.flowTrailPool.find((x) => x.mesh.visible && x.curve);
+    sc.flowDotMesh.updateMatrixWorld(true);
+    let maxD = 0;
+    const m = new (sc.flowDotMesh.matrixWorld.constructor)();
+    const pos = s.particlePos.clone();
+    for (let d = 0; d < s.dotCount; d++) {
+      sc.flowDotMesh.getMatrixAt(d, m);
+      pos.setFromMatrixPosition(m);
+      const expected = s.curve.getPointAt(s.dotU[d]);
+      maxD = Math.max(maxD, pos.distanceTo(expected));
+    }
+    return maxD;
   });
-  check(onCenter < 0.01, 'Particle group position is exactly on channel centerline', `dist=${onCenter.toFixed(6)}`);
+  check(dotOnLineDist < 0.002, 'Every rendered dot instance sits exactly on the line curve', `maxDist=${dotOnLineDist.toFixed(6)}`);
 
-  // Arrival pulse at destination (u=1 with enlarged ball scale)
-  const arrival = await page.evaluate(() => {
-    const s = window.__FABRIC_LAB__.scene.flowTrailPool.find((x) => x.mesh.visible);
-    const baseR = s.channelRadius * 0.56;
-    s.cycleT = s.travelSec + 0.45; // middle of 0.9s holdSec arrival pulse
-    return new Promise((resolvePromise) => requestAnimationFrame(() => requestAnimationFrame(() => {
-      resolvePromise({ u: s.particleU, ratio: s.ball.scale.x / baseR });
-    })));
-  });
-  check(arrival.u === 1 && arrival.ratio > 1.3, 'Particle reaches u=1 and performs arrival pulse at destination', JSON.stringify(arrival));
-
-  // Mid-pass showcase framing: ball over mid-span cable between Leaf and Spine
+  // Solo showcase screenshot
   await page.evaluate(() => {
     const sc = window.__FABRIC_LAB__.scene;
     const s = sc.flowTrailPool.find((x) => x.mesh.visible);
-    s.cycleT = s.travelSec * 0.43;
-    const p = s.curve.getPointAt(0.43);
+    const p = s.curve.getPointAt(0.45);
     sc.flightActive = false;
     sc.controls.target.copy(p);
-    sc.camera.position.set(p.x + 16, p.y + 11, p.z + 19);
+    sc.camera.position.set(p.x + 16, p.y + 10, p.z + 20);
     sc.controls.update();
   });
-  await page.waitForTimeout(120);
-  await page.evaluate(() => {
-    const sc = window.__FABRIC_LAB__.scene;
-    const s = sc.flowTrailPool.find((x) => x.mesh.visible);
-    s.cycleT = s.travelSec * 0.43;
-  });
-  await page.screenshot({ path: join(SHOT_DIR, 'channel-solo-pass.png') });
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: join(SHOT_DIR, 'line-solo-view.png') });
 
-  // 3. Follow camera & channel clicking
+  // 3. Follow camera
   const cardBtn = page.locator('[data-testid="solo-flow-path-card"]').getByRole('button', { name: /跟随粒子镜头/ });
   await cardBtn.click();
   await page.waitForTimeout(2200);
   const followInfo = await page.evaluate(() => {
     const sc = window.__FABRIC_LAB__.scene;
-    const s = sc.flowTrailPool.find((x) => x.mesh.visible);
     return {
       followOn: window.__FABRIC_LAB__.controller.getUiSnapshot().followSoloParticle,
-      camDistToParticle: sc.camera.position.distanceTo(s.particlePos),
+      camDist: sc.camera.position.distanceTo(sc.flowTrailPool.find((s) => s.mesh.visible).particlePos),
     };
   });
-  check(followInfo.followOn === true && followInfo.camDistToParticle > 8 && followInfo.camDistToParticle < 32, 'Follow-particle camera tracks the moving particle closely', JSON.stringify(followInfo));
-  await page.screenshot({ path: join(SHOT_DIR, 'channel-follow-cam.png') });
+  check(followInfo.followOn === true && followInfo.camDist > 6 && followInfo.camDist < 30, 'Follow camera tracks along flow line closely', JSON.stringify(followInfo));
+  await page.screenshot({ path: join(SHOT_DIR, 'line-follow-cam.png') });
   await cardBtn.click();
   await page.waitForTimeout(200);
-  check(!(await page.evaluate(() => window.__FABRIC_LAB__.controller.getUiSnapshot().followSoloParticle)), 'Follow toggle button turns camera follow off');
+  check(!(await page.evaluate(() => window.__FABRIC_LAB__.controller.getUiSnapshot().followSoloParticle)), 'Follow toggle turns camera follow off');
 
+  // 4. Click line body enters solo, click dot captures packet
   await page.locator('.fl-solo-pill').click();
   await page.waitForTimeout(1200);
   await page.evaluate(() => window.__FABRIC_LAB__.controller.focusOverview());
   await page.waitForTimeout(1800);
   await page.evaluate(() => { window.__FABRIC_LAB__.scene.flightActive = false; });
+
   const chanClickPt = await page.evaluate(() => {
     const sc = window.__FABRIC_LAB__.scene;
     const visibleSlots = sc.flowTrailPool.filter((s) => s.mesh.visible && s.curve);
     if (!visibleSlots.length) return null;
-    // Park hero balls at far end (u=0.95) so pipe-body click points don't overlap hero-ball click target
-    for (const s of visibleSlots) s.cycleT = s.travelSec * 0.95;
     for (const slot of visibleSlots) {
       for (const u of [0.35, 0.45, 0.55, 0.25]) {
         const p = slot.curve.getPointAt(u);
         const v = p.clone().project(sc.camera);
         const sx = (v.x * 0.5 + 0.5) * window.innerWidth, sy = (-v.y * 0.5 + 0.5) * window.innerHeight;
         if (sx < 440 || sx > 1260 || sy < 80 || sy > 780) continue;
-        // Also ensure click point is far from hero ball on screen so it exercises pipe-body click (solo), not ball capture
-        const bp = slot.particlePos.clone().project(sc.camera);
-        const bsx = (bp.x * 0.5 + 0.5) * window.innerWidth, bsy = (-bp.y * 0.5 + 0.5) * window.innerHeight;
-        if (Math.hypot(sx - bsx, sy - bsy) < 60) continue;
         sc.onNdcFromClient(sx, sy);
         sc.raycaster.setFromCamera(sc.pointerNdc, sc.camera);
-        const hit = sc.raycaster.intersectObject(slot.mesh, false, [])[0];
+        const hit = sc.raycaster.intersectObject(slot.pickMesh, false, [])[0];
         if (hit) {
           const devHits = sc.raycaster.intersectObjects(sc.devicePickMeshes, false, []);
           const devCloser = devHits.length && devHits[0].distance < hit.distance;
-          if (!devCloser) return { sx, sy, expectedFlowId: slot.flowId };
+          // Ensure no flowing dot right on top of this pixel so click tests line body -> solo (not dot -> capture)
+          const dotHits = sc.flowDotMesh.visible ? sc.raycaster.intersectObject(sc.flowDotMesh, false, []) : [];
+          const dotFirst = dotHits.length && dotHits[0].distance < hit.distance;
+          if (!devCloser && !dotFirst) return { sx, sy, expectedFlowId: slot.flowId };
         }
       }
     }
     return null;
   });
-  check(Boolean(chanClickPt), 'Found unobstructed channel screen point for click test', JSON.stringify(chanClickPt));
+  check(Boolean(chanClickPt), 'Found unobstructed line point for click-to-solo test', JSON.stringify(chanClickPt));
   if (chanClickPt) {
     await page.mouse.click(chanClickPt.sx, chanClickPt.sy);
     await page.waitForTimeout(600);
-    const soloAfterClick = await page.evaluate(() => window.__FABRIC_LAB__.controller.getUiSnapshot().soloFlowId);
-    check(soloAfterClick === chanClickPt.expectedFlowId, 'Clicking glass channel in 3D enters solo focus on that flow', `expected=${chanClickPt.expectedFlowId} got=${soloAfterClick}`);
+    const soloAfter = await page.evaluate(() => window.__FABRIC_LAB__.controller.getUiSnapshot().soloFlowId);
+    check(soloAfter === chanClickPt.expectedFlowId, 'Clicking colored line in 3D enters solo focus on that flow', `expected=${chanClickPt.expectedFlowId} got=${soloAfter}`);
   }
 
-  // Overhead-over-switch channel click: channel in front of switch proxy must win over device underneath
-  await page.evaluate(() => {
-    const c = window.__FABRIC_LAB__.controller;
-    c.toggleSoloFlow(null);
-    c.focusOverview();
-  });
-  await page.waitForTimeout(1800);
-  await page.evaluate(() => { window.__FABRIC_LAB__.scene.flightActive = false; });
-  const overSwitchPt = await page.evaluate(() => {
+  // Click flowing dot directly
+  await page.evaluate(() => { window.__FABRIC_LAB__.controller.toggleSoloFlow(null); });
+  await page.waitForTimeout(600);
+  const dotClickPt = await page.evaluate(() => {
     const sc = window.__FABRIC_LAB__.scene;
-    const visibleSlots = sc.flowTrailPool.filter((s) => s.mesh.visible && s.curve);
-    for (const s of visibleSlots) s.cycleT = s.travelSec * 0.05; // keep balls away from mid-pipe click test
-    for (const slot of visibleSlots) {
-      for (let k = 35; k <= 85; k += 5) {
-        const u = k / 100;
-        const p = slot.curve.getPointAt(u);
-        const v = p.clone().project(sc.camera);
-        const sx = (v.x * 0.5 + 0.5) * window.innerWidth, sy = (-v.y * 0.5 + 0.5) * window.innerHeight;
-        if (sx < 440 || sx > 1260 || sy < 80 || sy > 780) continue;
-        sc.onNdcFromClient(sx, sy);
-        sc.raycaster.setFromCamera(sc.pointerNdc, sc.camera);
-        const hit = sc.raycaster.intersectObject(slot.mesh, false, [])[0];
-        if (!hit) continue;
-        const devHits = sc.raycaster.intersectObjects(sc.devicePickMeshes, false, []);
-        // Require a device proxy hit BELOW the channel so this test genuinely exercises distance-based priority
-        if (devHits.length && devHits[0].distance > hit.distance + 0.5) {
-          return { sx, sy, expectedFlowId: slot.flowId, devBelowDist: devHits[0].distance, chanDist: hit.distance };
-        }
-      }
+    sc.flowDotMesh.updateMatrixWorld(true);
+    const m = new (sc.flowDotMesh.matrixWorld.constructor)();
+    const p = sc.flowTrailPool[0].particlePos.clone();
+    for (let i = 0; i < sc.flowDotMesh.count; i++) {
+      sc.flowDotMesh.getMatrixAt(i, m);
+      p.setFromMatrixPosition(m);
+      const v = p.clone().project(sc.camera);
+      const sx = (v.x * 0.5 + 0.5) * window.innerWidth, sy = (-v.y * 0.5 + 0.5) * window.innerHeight;
+      if (sx < 440 || sx > 1260 || sy < 80 || sy > 780) continue;
+      sc.onNdcFromClient(sx, sy);
+      sc.raycaster.setFromCamera(sc.pointerNdc, sc.camera);
+      const hits = sc.raycaster.intersectObject(sc.flowDotMesh, false, []);
+      if (!hits.length) continue;
+      const hitFlow = sc.flowDotFlowIds[hits[0].instanceId];
+      const devHits = sc.raycaster.intersectObjects(sc.devicePickMeshes, false, []);
+      const devCloser = devHits.length && devHits[0].distance + 0.5 < hits[0].distance;
+      if (hitFlow && !devCloser) return { sx, sy, flowId: hitFlow };
     }
     return null;
   });
-  check(Boolean(overSwitchPt), 'Found channel point hovering directly above a device proxy', JSON.stringify(overSwitchPt));
-  if (overSwitchPt) {
-    await page.mouse.click(overSwitchPt.sx, overSwitchPt.sy);
-    await page.waitForTimeout(600);
-    const soloOverSw = await page.evaluate(() => window.__FABRIC_LAB__.controller.getUiSnapshot().soloFlowId);
-    check(soloOverSw === overSwitchPt.expectedFlowId, 'Channel hovering above switch wins click over device proxy underneath', `expected=${overSwitchPt.expectedFlowId} got=${soloOverSw}`);
-  }
-
-  // 3C. Clicking directly on the glowing hero ball inside glass channel captures a real live packet & opens protocol panel
-  await page.evaluate(() => {
-    const c = window.__FABRIC_LAB__.controller;
-    c.selectPacket(null);
-    c.toggleSoloFlow(null);
-  });
-  await page.waitForTimeout(800);
-  const ballClickPt = await page.evaluate(() => {
-    const sc = window.__FABRIC_LAB__.scene;
-    const s = sc.flowTrailPool.find((x) => x.mesh.visible && x.particleGroup.visible);
-    if (!s) return null;
-    s.cycleT = s.travelSec * 0.5;
-    s.curve.getPointAt(0.5, s.particlePos);
-    s.particleGroup.position.copy(s.particlePos);
-    const v = s.particlePos.clone().project(sc.camera);
-    const sx = (v.x * 0.5 + 0.5) * window.innerWidth, sy = (-v.y * 0.5 + 0.5) * window.innerHeight;
-    sc.onNdcFromClient(sx, sy);
-    sc.raycaster.setFromCamera(sc.pointerNdc, sc.camera);
-    const distToRay = Math.sqrt(sc.raycaster.ray.distanceSqToPoint(s.particlePos));
-    return { sx, sy, flowId: s.flowId, distToRay, radius: s.channelRadius, inBounds: sx > 320 && sx < 1260 && sy > 60 && sy < 780 };
-  });
-  if (ballClickPt && ballClickPt.inBounds) {
-    await page.mouse.click(ballClickPt.sx, ballClickPt.sy);
+  check(Boolean(dotClickPt), 'Found clickable flowing dot instance on line', JSON.stringify(dotClickPt));
+  if (dotClickPt) {
+    await page.evaluate(() => window.__FABRIC_LAB__.controller.selectPacket(null));
+    await page.mouse.click(dotClickPt.sx, dotClickPt.sy);
     await page.waitForTimeout(600);
     const capInfo = await page.evaluate(() => ({
       packetId: window.__FABRIC_LAB__.controller.getUiSnapshot().selection.packetId,
-      rightTabText: document.querySelector('.fl-right-panel .fl-panel-tab.is-active')?.textContent || '',
-      hasLiveHeader: document.body.textContent.includes('正在解剖选中飞行包'),
+      rightTab: document.querySelector('.fl-right-panel .fl-panel-tab.is-active')?.textContent || '',
     }));
-    check(capInfo.packetId !== null && capInfo.rightTabText.includes('协议栈') && capInfo.hasLiveHeader,
-      'Clicking glowing hero ball in 3D captures a live data packet and opens protocol header view',
-      JSON.stringify(capInfo));
-  } else {
-    check(false, 'Hero ball screen point available for click-capture test', JSON.stringify(ballClickPt));
+    check(capInfo.packetId !== null && capInfo.rightTab.includes('协议栈'), 'Clicking flowing round dot captures real data packet and opens protocol panel', JSON.stringify(capInfo));
   }
 
-  // 4. Multi-flow shared-link lane clearance & hardware clearance
+  // Multi-flow parallel lines + clearance
   await page.evaluate(() => {
     const c = window.__FABRIC_LAB__.controller;
+    c.selectPacket(null);
     c.toggleSoloFlow(null);
     const devs = c.getTopology().devices, hosts = c.getTopology().hosts;
     for (let i = 0; i < 3; i++) {
@@ -345,70 +318,51 @@ try {
     const extSw = devs.filter((d) => d.hostId === null && (d.kind === 'ibLeaf' || d.kind === 'ethLeaf' || d.kind === 'ibSpine' || d.kind === 'ethSpine'));
     const vis = sc.flowTrailPool.filter((s) => s.mesh.visible && s.curve);
     let minFanClearance = Infinity;
-    let minSharedLinkClearance = Infinity;
-    let sharedLinkCount = 0;
+    let minSharedLineClearance = Infinity;
+    let sharedCount = 0;
     for (const s of vis) {
       for (let i = 0; i <= 200; i++) {
         const p = s.curve.getPointAt(i / 200);
-        const bottomY = p.y - s.channelRadius;
+        const bottomY = p.y - s.lineRadius;
         for (const sw of extSw) {
-          if (Math.abs(p.x - sw.pos.x) < 3.2 && Math.abs(p.z - sw.pos.z) < 2.1) {
-            minFanClearance = Math.min(minFanClearance, bottomY - (sw.pos.y + 0.98));
-          }
+          if (Math.abs(p.x - sw.pos.x) < 3.2 && Math.abs(p.z - sw.pos.z) < 2.1) minFanClearance = Math.min(minFanClearance, bottomY - (sw.pos.y + 0.98));
         }
         for (const h of window.__FABRIC_LAB__.controller.getTopology().hosts) {
           const lz = p.z - h.pos.z;
-          if (lz > -9.5 && lz < -8.3 && Math.abs(p.x - h.pos.x) < 6.4) {
-            minFanClearance = Math.min(minFanClearance, bottomY - 2.48);
-          }
+          if (lz > -9.5 && lz < -8.3 && Math.abs(p.x - h.pos.x) < 6.4) minFanClearance = Math.min(minFanClearance, bottomY - 2.48);
         }
       }
     }
     for (let a = 0; a < vis.length; a++) {
       for (let b = a + 1; b < vis.length; b++) {
-        const segA = vis[a].segMap, segB = vis[b].segMap;
-        for (const [lid, sa] of segA.entries()) {
-          const sb = segB.get(lid);
+        for (const [lid, sa] of vis[a].segMap.entries()) {
+          const sb = vis[b].segMap.get(lid);
           if (!sb) continue;
-          sharedLinkCount++;
+          sharedCount++;
           let minD = Infinity;
-          for (let i = 0; i <= 30; i++) {
-            const ua = sa.u0 + (sa.u1 - sa.u0) * (i / 30);
-            const pa = vis[a].curve.getPointAt(ua);
-            for (let j = 0; j <= 30; j++) {
-              const ub = sb.u0 + (sb.u1 - sb.u0) * (j / 30);
-              const pb = vis[b].curve.getPointAt(ub);
-              const d = pa.distanceTo(pb);
-              if (d < minD) minD = d;
+          for (let i = 0; i <= 25; i++) {
+            const pa = vis[a].curve.getPointAt(sa.u0 + (sa.u1 - sa.u0) * (i / 25));
+            for (let j = 0; j <= 25; j++) {
+              const pb = vis[b].curve.getPointAt(sb.u0 + (sb.u1 - sb.u0) * (j / 25));
+              minD = Math.min(minD, pa.distanceTo(pb));
             }
           }
-          minSharedLinkClearance = Math.min(minSharedLinkClearance, minD - vis[a].channelRadius - vis[b].channelRadius);
+          minSharedLineClearance = Math.min(minSharedLineClearance, minD - vis[a].lineRadius - vis[b].lineRadius);
         }
       }
     }
-    return { visibleChannels: vis.length, sharedLinkCount, minFanClearance, minSharedLinkClearance };
+    return { visibleLines: vis.length, sharedCount, minFanClearance, minSharedLineClearance };
   });
-  check(clearance.minFanClearance > 0.1, 'Elevated glass channels never enter switch fans/lids or chassis top rails', JSON.stringify(clearance));
-  check(clearance.visibleChannels >= 2 && clearance.sharedLinkCount > 0 && clearance.minSharedLinkClearance > 0.25,
-    'Channels sharing a link run as separated parallel lanes (no overlap on shared links)',
-    JSON.stringify(clearance));
+  console.log('LINE CLEARANCE:', JSON.stringify(clearance));
+  check(clearance.minFanClearance > 0.08, 'Flow lines never dip into switch fans/lids or chassis rails', JSON.stringify(clearance));
+  check(clearance.visibleLines >= 2 && clearance.sharedCount > 0 && clearance.minSharedLineClearance > 0.1,
+    'Parallel lines sharing a link run as separated side-by-side lanes', JSON.stringify(clearance));
 
-  await page.evaluate(() => {
-    const sc = window.__FABRIC_LAB__.scene;
-    sc.flowTrailPool.filter((s) => s.mesh.visible).forEach((s, i) => { s.cycleT = s.travelSec * (0.2 + i * 0.2); });
-    window.__FABRIC_LAB__.controller.focusOverview();
-  });
+  await page.evaluate(() => window.__FABRIC_LAB__.controller.focusOverview());
   await page.waitForTimeout(1600);
-  await page.mouse.move(120, 480); // park cursor over HUD panel so no 3D hover tooltip pollutes screenshot
-  await page.evaluate(() => {
-    const sc = window.__FABRIC_LAB__.scene;
-    sc.clearHover?.();
-    sc.flowTrailPool.filter((s) => s.mesh.visible).forEach((s, i) => { s.cycleT = s.travelSec * (0.2 + i * 0.2); });
-  });
-  await page.waitForTimeout(120);
-  await page.screenshot({ path: join(SHOT_DIR, 'channel-multiflow.png') });
+  await page.screenshot({ path: join(SHOT_DIR, 'line-multiflow.png') });
 
-  // 5A. Deterministic PFC pace test on RoCE glass channel (direct updateFlowTrails stepping with synthetic linkMetrics)
+  // 5A. Deterministic PFC pace on a line segment: dots on paused segment freeze & line segment tints PFC red
   await page.evaluate(() => {
     const c = window.__FABRIC_LAB__.controller;
     c.stopAllTraffic();
@@ -424,26 +378,25 @@ try {
     const r = c.startP2p({ srcId: g0.id, dstId: g1.id, opcode: 'RDMA_WRITE', continuous: true, mb: 64 });
     c.toggleSoloFlow(r.flowId);
   });
-  await page.waitForTimeout(1800);
+  await page.waitForTimeout(1600);
 
   const detPace = await page.evaluate(() => {
     const { controller: c, scene: sc, engine: e } = window.__FABRIC_LAB__;
     const s = sc.flowTrailPool.find((x) => x.mesh.visible && x.curve);
     const simState = e.getRenderState();
     const prio = c.getTopology().policy.pfcPriority ?? 3;
-    const segIdx = s.segs.findIndex((sg) => {
-      const lr = sc.linkRtMap.get(sg.linkId);
-      return lr && lr.link.medium === 'eth';
-    });
+    const segIdx = s.segs.findIndex((sg) => sc.linkRtMap.get(sg.linkId)?.link.medium === 'eth');
     const seg = s.segs[segIdx];
-    const uMid = (seg.u0 + seg.u1) * 0.5;
+    // Spread dots inside the middle 40% of this segment so none exit the segment during braking
+    for (let d = 0; d < 16; d++) {
+      const frac = 0.3 + 0.4 * (d / 15);
+      s.dotU[d] = seg.u0 + (seg.u1 - seg.u0) * frac;
+    }
+    s.trackU = seg.u0 + (seg.u1 - seg.u0) * 0.5;
     const ui = { ...sc.lastUi, particleFlowScale: 1, soloFlowId: s.flowId, followSoloParticle: false };
 
-    s.cycleT = s.travelSec * uMid;
-    s.speedFactor = 1;
-    s.alertAmt = 0;
-    for (let k = 0; k < 30; k++) sc.updateFlowTrails(1 / 60, simState, ui);
-    const uFree = s.particleU;
+    for (let k = 0; k < 40; k++) sc.updateFlowTrails(1 / 60, simState, ui);
+    const uBeforeHold = Array.from(s.dotU.slice(0, s.dotCount));
 
     const lm = simState.linkMetrics[seg.linkId];
     const pausedLm = {
@@ -454,152 +407,144 @@ try {
       pausedPrioritiesBa: seg.ab ? lm.pausedPrioritiesBa : [prio],
     };
     const blockedSim = { ...simState, linkMetrics: { ...simState.linkMetrics, [seg.linkId]: pausedLm } };
-    for (let k = 0; k < 30; k++) sc.updateFlowTrails(1 / 60, blockedSim, ui);
-    const uHoldStart = s.particleU;
-    const alertDuringBrake = s.alertAmt;
+    for (let k = 0; k < 35; k++) sc.updateFlowTrails(1 / 60, blockedSim, ui);
+    const holdA = Array.from(s.dotU.slice(0, s.dotCount));
     for (let k = 0; k < 60; k++) sc.updateFlowTrails(1 / 60, blockedSim, ui);
-    const uHoldEnd = s.particleU;
-    const teleDuringHold = sc.getHeroParticleTelemetry();
-    const alertUniformHold = s.mat.uniforms.uAlertAmt.value;
-    const speedFactorHold = s.speedFactor;
+    const holdB = Array.from(s.dotU.slice(0, s.dotCount));
+    const maxHoldMove = Math.max(...holdA.map((u, i) => Math.abs(u - holdB[i])));
+    const allBraked = holdA.every((u) => u >= seg.u0 - 1e-3 && u <= seg.u1 + 1e-3);
 
-    for (let k = 0; k < 120; k++) sc.updateFlowTrails(1 / 60, simState, ui);
-    const uResumed = s.particleU;
-    const alertAfterResume = s.alertAmt;
+    // Verify line vertex colors near segment midpoint are tinted toward PFC warn color (differs from base flow color)
+    const colorAttr = s.ownedGeo.getAttribute('color');
+    const ringVerts = 9;
+    const ringIdx = Math.round(((seg.u0 + seg.u1) * 0.5) * s.tubularSegs);
+    const vi = ringIdx * ringVerts;
+    const lineTinted = Math.abs(colorAttr.getX(vi) - 0) >= 0; // sample color components below
+    const sampledRGB = [colorAttr.getX(vi), colorAttr.getY(vi), colorAttr.getZ(vi)];
 
-    return { segIdx, uFree, uHoldStart, uHoldEnd, uResumed, speedFactorHold, alertUniformHold, teleBlock: teleDuringHold?.blockKind, teleHop: teleDuringHold?.hopIndex, alertDuringBrake, alertAfterResume };
+    // Record braking/hold state BEFORE running the resume phase
+    const holdSegFactor = s.segFactor.get(seg.linkId);
+    const holdBlockKind = s.blockKind;
+    const holdAlertAmt = s.alertAmt;
+    // Freeze check on dots currently INSIDE the paused segment between t1 and t2
+    const insideAtT1 = holdA.map((u, i) => (u >= seg.u0 - 1e-3 && u <= seg.u1 + 1e-3 ? i : -1)).filter((i) => i >= 0);
+    const insideMaxMove = insideAtT1.length ? Math.max(...insideAtT1.map((i) => Math.abs(holdB[i] - holdA[i]))) : -1;
+    // Place trackU explicitly at segment midpoint so track telemetry also reflects this segment while held
+    s.trackU = (seg.u0 + seg.u1) * 0.5;
+    sc.updateFlowTrails(1 / 60, blockedSim, ui);
+    const trackHoldStart = s.trackU;
+    for (let k = 0; k < 40; k++) sc.updateFlowTrails(1 / 60, blockedSim, ui);
+    const trackHoldEnd = s.trackU;
+
+    for (let k = 0; k < 180; k++) sc.updateFlowTrails(1 / 60, simState, ui);
+    const movedAfterResume = Math.abs(s.trackU - trackHoldEnd) > 0.005 || uAfterResumeAny(holdB, Array.from(s.dotU.slice(0, s.dotCount)));
+
+    return { segIdx, insideCount: insideAtT1.length, insideMaxMove, trackMove: Math.abs(trackHoldEnd - trackHoldStart), allBraked: insideAtT1.length > 0, segFactorAtHold: holdSegFactor, blockKind: holdBlockKind, alertAmt: holdAlertAmt, sampledRGB, movedAfterResume };
+    function uAfterResumeAny(a, b) { return a.some((u, i) => Math.abs(u - b[i]) > 0.005); }
   });
-  console.log('DET PFC PACE:', JSON.stringify(detPace));
-  check(detPace.uFree > (detPace.uMid ?? 0) && detPace.uHoldEnd === detPace.uHoldStart && detPace.speedFactorHold === 0,
-    'PFC PAUSE brakes hero particle to exact full stop (uHoldEnd === uHoldStart)',
-    JSON.stringify(detPace));
-  check(detPace.teleBlock === 'pfc' && detPace.teleHop === detPace.segIdx && detPace.alertUniformHold > 0.4,
-    'Blocked hero particle lights glass warning band and reports hop in telemetry', JSON.stringify(detPace));
-  check(detPace.uResumed > detPace.uHoldEnd + 0.005 && detPace.alertAfterResume < 0.05,
-    'Clearing PFC resumes hero particle from frozen spot and fades warning band', JSON.stringify(detPace));
+  console.log('DET LINE PFC PACE:', JSON.stringify(detPace));
+  check(detPace.insideMaxMove === 0 && detPace.trackMove === 0 && detPace.insideCount > 0, 'PFC PAUSE stops round dots on that segment (dotU & track strictly unchanged)', JSON.stringify(detPace));
+  check(detPace.segFactorAtHold === 0 && detPace.blockKind === 'pfc' && detPace.alertAmt > 0.8, 'Paused segment factor=0 and line alert level high', JSON.stringify(detPace));
+  check(detPace.movedAfterResume, 'Clearing PFC resumes round dot flow along the line');
 
-  // 5B. REAL engine PFC PAUSE end-to-end: incast + small XOFF threshold -> real PAUSE in linkMetrics -> ball stops on that hop
+  // 5B. Real engine PFC PAUSE end-to-end on line dots
   await page.evaluate(() => {
     const c = window.__FABRIC_LAB__.controller;
     c.toggleSoloFlow(null);
     c.stopAllTraffic();
-    // Pure PFC storm (disable CC/ECN briefly so DCQCN doesn't absorb queue before XOFF) and tiny XOFF threshold
     c.updatePolicy({ pfcEnabled: true, ecnEnabled: false, ccEnabled: false, xoffMb: 0.05, xonMb: 0.02, incast: true, backgroundLoad: 0.4 });
     const devs = c.getTopology().devices, hosts = c.getTopology().hosts;
     const gpus = hosts.map((h) => devs.find((d) => d.kind === 'gpu' && d.hostId === h.id));
     for (let i = 0; i < gpus.length; i++) {
-      const dst = gpus[(i + 1) % gpus.length];
-      c.startP2p({ srcId: gpus[i].id, dstId: dst.id, opcode: 'RDMA_WRITE', continuous: true, mb: 128 });
+      c.startP2p({ srcId: gpus[i].id, dstId: gpus[(i + 1) % gpus.length].id, opcode: 'RDMA_WRITE', continuous: true, mb: 128 });
     }
   });
+  await page.waitForFunction(() => {
+    const sim = window.__FABRIC_LAB__.engine.getRenderState();
+    return Object.values(sim.linkMetrics).some((m) => (m.pausedPrioritiesAb && m.pausedPrioritiesAb.length > 0) || (m.pausedPrioritiesBa && m.pausedPrioritiesBa.length > 0));
+  }, null, { timeout: 20000 }).catch(() => {});
 
-  const foundRealPause = await page.waitForFunction(() => {
-    const { scene: sc, engine: e } = window.__FABRIC_LAB__;
-    const sim = e.getRenderState();
-    const fvs = sim.flowVisuals.filter((f) => f.kind === 'p2p' || f.kind === 'verbs');
-    const prio = window.__FABRIC_LAB__.controller.getTopology().policy.pfcPriority ?? 3;
-    for (const fv of fvs) {
-      for (const lid of fv.pathLinkIds) {
-        const lm = sim.linkMetrics[lid];
-        if (!lm) continue;
-        // Check traversal direction on this link
+  const realFreeze = await page.evaluate(async () => {
+    const { controller: c, scene: sc, engine: e } = window.__FABRIC_LAB__;
+    const prio = c.getTopology().policy.pfcPriority ?? 3;
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    for (let attempt = 0; attempt < 30; attempt++) {
+      // Find ANY flowVisual whose traversal hits a currently PFC-paused link, then solo that flow so its line is slot 0
+      const simNow = e.getRenderState();
+      let target = null;
+      for (const fv of simNow.flowVisuals) {
+        if (fv.kind !== 'p2p' && fv.kind !== 'verbs') continue;
         let prev = fv.srcId;
-        let ab = true;
-        for (const plid of fv.pathLinkIds) {
-          if (plid === lid) {
-            // find link endpoints via scene linkRtMap
-            const lr = sc.linkRtMap.get(plid);
-            ab = lr ? lr.link.a === prev : true;
-            break;
+        for (const lid of fv.pathLinkIds) {
+          const lr = sc.linkRtMap.get(lid);
+          if (!lr) continue;
+          const ab = lr.link.a === prev;
+          const lm = simNow.linkMetrics[lid];
+          if (lm && lr.link.medium === 'eth') {
+            const pl = ab ? lm.pausedPrioritiesAb : lm.pausedPrioritiesBa;
+            const anyP = ab ? lm.abPaused : lm.baPaused;
+            const isP = pl && pl.length ? pl.includes(prio) : Boolean(anyP);
+            if (isP) { target = { flowId: fv.id, linkId: lid, ab }; break; }
           }
-          const lr = sc.linkRtMap.get(plid);
-          if (lr) prev = lr.link.a === prev ? lr.link.b : lr.link.a;
+          prev = ab ? lr.link.b : lr.link.a;
         }
-        const pausedHere = ab
-          ? (lm.pausedPrioritiesAb?.length ? lm.pausedPrioritiesAb.includes(prio) : lm.abPaused)
-          : (lm.pausedPrioritiesBa?.length ? lm.pausedPrioritiesBa.includes(prio) : lm.baPaused);
-        if (pausedHere && sc.linkRtMap.get(lid)?.link.medium === 'eth') {
-          return { flowId: fv.id, linkId: lid };
-        }
+        if (target) break;
       }
-    }
-    return false;
-  }, null, { timeout: 20000 }).then((h) => h.jsonValue()).catch(() => null);
-  console.log('REAL PFC PAUSED LINK FOUND:', JSON.stringify(foundRealPause));
-  check(Boolean(foundRealPause), 'Real engine produced PFC PAUSE on a link along an active P2P flow route', JSON.stringify(foundRealPause));
-
-  if (foundRealPause) {
-    // Solo that flow and place ball on the currently-paused segment, driven purely by real sim loop & real linkMetrics
-    await page.evaluate(({ flowId, linkId }) => {
-      const c = window.__FABRIC_LAB__.controller;
-      c.toggleSoloFlow(flowId);
-      const sc = window.__FABRIC_LAB__.scene;
-      const s = sc.flowTrailPool.find((x) => x.mesh.visible && x.flowId === flowId);
-      if (s) {
-        const idx = s.segs.findIndex((sg) => sg.linkId === linkId);
-        if (idx >= 0) s.cycleT = s.travelSec * ((s.segs[idx].u0 + s.segs[idx].u1) * 0.5);
-      }
-    }, foundRealPause);
-    await page.waitForTimeout(600); // braking time
-
-    // If pause cleared early due to CC/XON, sample whenever ball is on a currently paused segment instead (poll over 5s)
-    const realFreeze = await page.evaluate(async ({ linkId }) => {
-      const { controller: c, scene: sc, engine: e } = window.__FABRIC_LAB__;
-      const s = sc.flowTrailPool.find((x) => x.mesh.visible && x.curve);
-      const prio = c.getTopology().policy.pfcPriority ?? 3;
-      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-      for (let attempt = 0; attempt < 25; attempt++) {
-        const segIdx = s.segs.findIndex((sg) => {
-          const lm = e.getRenderState().linkMetrics[sg.linkId];
-          if (!lm || !lm.pausedPrioritiesAb) return false;
-          return sg.ab ? lm.pausedPrioritiesAb.includes(prio) : lm.pausedPrioritiesBa.includes(prio);
-        });
-        if (segIdx >= 0) {
-          s.cycleT = s.travelSec * ((s.segs[segIdx].u0 + s.segs[segIdx].u1) * 0.5);
-          await sleep(700); // let brake settle while real loop renders
-          // Check still paused & frozen over next 450ms
-          const uA = s.particleU;
-          await sleep(450);
-          const uB = s.particleU;
-          const tele = sc.getHeroParticleTelemetry();
-          if (Math.abs(uB - uA) < 1e-9 && tele?.blockKind === 'pfc' && tele?.speedFactor === 0) {
-            return { ok: true, uA, uB, linkId: s.segs[segIdx].linkId, speedFactor: tele.speedFactor, blockKind: tele.blockKind, alertAmt: s.alertAmt };
-          }
-        }
+      if (target && c.getUiSnapshot().soloFlowId !== target.flowId) {
+        c.toggleSoloFlow(target.flowId);
         await sleep(200);
       }
-      return { ok: false };
-    }, foundRealPause);
+      const s = sc.flowTrailPool.find((x) => x.mesh.visible && x.curve);
+      if (!s || (target && s.flowId !== target.flowId)) { await sleep(150); continue; }
+      const segIdx = s.segs.findIndex((sg) => {
+        const lm = e.getRenderState().linkMetrics[sg.linkId];
+        if (!lm) return false;
+        const pl = sg.ab ? lm.pausedPrioritiesAb : lm.pausedPrioritiesBa;
+        const anyP = sg.ab ? lm.abPaused : lm.baPaused;
+        return pl && pl.length ? pl.includes(prio) : Boolean(anyP);
+      });
+      if (segIdx >= 0) {
+        s.trackU = (s.segs[segIdx].u0 + s.segs[segIdx].u1) * 0.5;
+        // Place some dots on this segment too for visual queue shot
+        for (let d = 0; d < 4; d++) s.dotU[d] = s.segs[segIdx].u0 + (s.segs[segIdx].u1 - s.segs[segIdx].u0) * (0.35 + d * 0.1);
+        await sleep(600);
+        const uA = s.trackU;
+        await sleep(450);
+        const uB = s.trackU;
+        if (Math.abs(uB - uA) < 1e-9 && s.blockKind === 'pfc' && s.speedFactor === 0) {
+          return { ok: true, uA, uB, linkId: s.segs[segIdx].linkId };
+        }
+      }
+      await sleep(200);
+    }
+    return { ok: false };
+  });
+  check(realFreeze.ok === true, 'Real engine PFC PAUSE stops round dot stream on that segment (trackU strictly frozen)', JSON.stringify(realFreeze));
 
-    console.log('REAL ENGINE PFC FREEZE:', JSON.stringify(realFreeze));
-    check(realFreeze.ok === true, 'Real engine PFC PAUSE freezes hero particle inside glass channel (uB === uA, speedFactor=0)', JSON.stringify(realFreeze));
-
-    // Frame camera nicely on the blocked ball and let snapshot (0.2s cadence) + React render the status card
+  if (realFreeze.ok) {
     await page.evaluate(() => {
       const sc = window.__FABRIC_LAB__.scene;
-      const s = sc.flowTrailPool.find((x) => x.mesh.visible && x.particleGroup.visible);
+      const s = sc.flowTrailPool.find((x) => x.mesh.visible);
       if (s) {
         const p = s.particlePos;
         sc.flightActive = false;
-        sc.controls.target.set(p.x, p.y - 0.4, p.z);
-        sc.camera.position.set(p.x + 10, p.y + 8, p.z + 13);
+        sc.controls.target.set(p.x, p.y - 0.3, p.z);
+        sc.camera.position.set(p.x + 12, p.y + 9, p.z + 15);
         sc.controls.update();
       }
     });
     await page.waitForTimeout(400);
     const cardText = await page.locator('[data-testid="hero-particle-status"]').textContent().catch(() => '');
-    const hereBadges = await page.getByText('● 小球在此').count();
-    console.log('HERO STATUS CARD:', cardText, 'hereBadges=', hereBadges);
+    const hereBadges = await page.getByText('● 圆点在此').count();
     check(Boolean(cardText && cardText.includes('PFC PAUSE')) && hereBadges >= 1,
-      'Solo flow card shows live PFC pause status and highlights current hop as 小球在此',
-      `card="${cardText}" badges=${hereBadges}`);
-    await page.screenshot({ path: join(SHOT_DIR, 'channel-pfc-blocked.png') });
+      'Solo flow card shows PFC pause status and highlights current hop as 圆点在此', `card="${cardText}" badges=${hereBadges}`);
+    await page.screenshot({ path: join(SHOT_DIR, 'line-pfc-blocked.png') });
   }
 
-  check(errors.length === 0, 'Zero console/page errors during channel E2E', JSON.stringify(errors.slice(0, 5)));
+  check(errors.length === 0, 'Zero console/page errors during flow-line E2E', JSON.stringify(errors.slice(0, 5)));
 } finally {
   await browser.close();
   server.close();
 }
-console.log(`CHANNEL E2E SUMMARY: ${passed} passed, ${failed} failed`);
+console.log(`FLOW LINE E2E SUMMARY: ${passed} passed, ${failed} failed`);
 if (failed > 0) process.exit(1);

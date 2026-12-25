@@ -16,19 +16,19 @@
 | **RoCEv2 PFC / DCQCN 拥塞风暴** | **单机 HGX 与 NVLS 集合通信** |
 | ![PFC 拥塞与 DCQCN](./docs/screenshots/04-m4-congestion.png) | ![HGX NVLS 集合通信](./docs/screenshots/02-hgx-nvlink.png) |
 
-**玻璃数据通道 + 走完全程的发光粒子 · 一颗小球沿管道从源走到目的，一看就懂数据怎么流**
+**彩色流线 + 线上圆点流 · 一条专属色细线，光珠沿线从源流向目的，一看就懂数据怎么流**
 
-| 单流通道全程（管上圆环 = 途经设备门环，细竖线连到对应硬件） | 「跟随粒子镜头」跟拍小球穿过交换机上方管道 |
+| 单流彩色流线与圆点流（干净细线，无多余环框/杂饰） | 「跟随粒子镜头」跟拍光珠沿流线移动 |
 | :---: | :---: |
-| ![玻璃数据通道](./docs/screenshots/07-flow-channel.png) | ![跟随粒子镜头](./docs/screenshots/08-flow-follow-cam.png) |
+| ![单流彩色流线](./docs/screenshots/07-flow-line-solo.png) | ![跟随流线圆点镜头](./docs/screenshots/08-flow-line-follow.png) |
 
-**多流并行：不同点对点流专属色玻璃管道，共享链路自动并排分道不重叠**
+**多流并行：不同点对点流专属色细线，共享链路自动并排分道不重叠，左栏颜色图例一一对应**
 
-![多流并行玻璃通道](./docs/screenshots/09-multiflow-channels.png)
+![多流并行彩色流线](./docs/screenshots/09-multiflow-lines.png)
 
-**拥塞反压直接演成堵车：真实 PFC XOFF 触发时小球当场刹停在通道里，玻璃管亮起 PFC 红警示带，右侧卡片同步定位到具体跳段**
+**拥塞反压直接演成堵车：真实 PFC XOFF 触发时，受阻线区段局部染成 PFC 珊瑚红、光珠变红停住排队，解除后加速冲出**
 
-![PFC 反压堵车实测](./docs/screenshots/10-pfc-backpressure.png)
+![PFC 反压堵车实测](./docs/screenshots/10-line-pfc-backpressure.png)
 
 **逐硬件图鉴百科 · 12 篇专章与原创 SVG 结构插画（点 3D 硬件即可直达对应专章）**
 
@@ -74,7 +74,7 @@ npm run preview      # 预览构建产物
 npm test                    # 57 项单元测试（协议关卡、百科 SVG、爆炸拆解、按流配色与单流、通道粒子/PFC 优先级隔离、抓包与 SM 状态，纯 Node）
 npm run verify              # 三态冒烟、画布非黑、W/D 方向断言、零控制台报错（需先 npm run build）
 npm run verify:full         # 全流程浏览器 E2E：36 项真实 UI/六态/任务/Verbs/终端/DIY/百科/缩放断言与多状态截图
-npm run verify:channels     # 玻璃通道专项 E2E：23 项主粒子全程/到达脉冲/暂停冻结/倍速/跟拍/点管道与点小球抓包/并行净距/真实 PFC 反压堵车断言
+npm run verify:channels     # 彩色流线+圆点流专项 E2E：21 项细线挂载/圆点在线/暂停冻结/倍速/无缝绕圈/跟拍/点线单流/点圆点抓包/并行净距/PFC 圆点刹停与线段染色断言
 npm run verify:ux           # 试玩体验回归 E2E：23 项导览死路/PCIe 误封装/字节条溢出/字段竖排/身份卡/拆解详情/Esc 状态保持/M3 与 M4 首屏/颜色图例断言
 ```
 

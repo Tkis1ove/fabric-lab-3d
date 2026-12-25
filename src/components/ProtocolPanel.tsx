@@ -71,8 +71,8 @@ export function ByteStrip({ exp, selected, onSelect }: { exp: HeaderExplanation;
               className={`fl-byte-seg ${isSel ? 'is-selected' : ''} ${seg.highlight ? 'is-highlight' : ''}`}
               style={{
                 backgroundColor: seg.color,
-                flex: `${Math.max(12, seg.bytes)} 1 ${seg.bytes < 8 ? 44 : 52}px`,
-                minWidth: seg.bytes < 8 ? 38 : 48,
+                flex: `0 1 ${Math.max(12, Math.min(100, Math.round((seg.bytes / Math.max(1, exp.totalWireBytes)) * 100)))}%`,
+                minWidth: seg.bytes < 8 ? 38 : 46,
                 maxWidth: '100%',
                 boxSizing: 'border-box',
                 padding: '3px 2px',
@@ -642,7 +642,7 @@ export default function ProtocolPanel() {
                   <strong>{effectiveFlow ? `构造预览（非实时抓包）· ${effectiveFlow.label}` : '构造预览（非实时抓包）· 默认 RDMA Write 示例'}</strong>
                   <span className="fl-badge fl-badge--blue">{effectiveFlow ? effectiveFlow.kind : 'SYNTHETIC'}</span>
                 </div>
-                <p className="fl-note-text">下方为按该流路径介质构造的典型报文预览；点上方「捕获该流真实数据包」或在 3D 中点击通道内发光小球可抓真实在途包</p>
+                <p className="fl-note-text">下方为按该流路径介质构造的典型报文预览；点上方「捕获该流真实数据包」或在 3D 中点击彩色流线上的发光圆点可抓真实在途包</p>
                 {previewSegments.length > 0 && (
                   <div style={{ margin: '4px 0 6px' }}>
                     {previewSegments.length > 1 && <div className="fl-mini-label" style={{ marginBottom: 3 }}>路径分段介质对比（点击切换同一操作在不同介质上的封装）：</div>}

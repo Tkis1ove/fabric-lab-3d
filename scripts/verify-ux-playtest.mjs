@@ -384,7 +384,7 @@ try {
   await page.waitForTimeout(1600);
   // Scroll color legend into view so screenshot and click target are on-screen (policy section may hold remembered scroll)
   await page.evaluate(() => {
-    const el = [...document.querySelectorAll('.fl-left-panel strong')].find((s) => s.textContent.includes('玻璃通道颜色对照'));
+    const el = [...document.querySelectorAll('.fl-left-panel strong')].find((s) => s.textContent.includes('颜色对照'));
     el?.scrollIntoView({ block: 'start' });
   });
   await page.waitForTimeout(300);
@@ -392,7 +392,7 @@ try {
   const legendInfo = await page.evaluate(() => {
     const panel = document.querySelector('.fl-left-panel .fl-tab-page:not([hidden])');
     const text = panel?.innerText || '';
-    const strong = [...document.querySelectorAll('.fl-left-panel strong')].find((s) => s.textContent.includes('玻璃通道颜色对照'));
+    const strong = [...document.querySelectorAll('.fl-left-panel strong')].find((s) => s.textContent.includes('颜色对照'));
     const r = strong?.getBoundingClientRect();
     return { hasLegendTitle: /颜色对照|通道颜色/.test(text), legendOnScreen: Boolean(r && r.top > 50 && r.bottom < 800), top: r?.top };
   });

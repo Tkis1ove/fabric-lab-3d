@@ -365,6 +365,194 @@ try {
   await page.waitForTimeout(120);
   await page.screenshot({ path: join(SHOT_DIR, 'channel-multiflow.png') });
 
+  // 5A. Deterministic PFC pace test on RoCE glass channel (direct updateFlowTrails stepping with synthetic linkMetrics)
+  await page.evaluate(() => {
+    const c = window.__FABRIC_LAB__.controller;
+    c.stopAllTraffic();
+    c.loadPreset('cluster-roce-clos', { nodeCount: 4, gpusPerNode: 4 });
+    c.updatePolicy({ pfcEnabled: true });
+  });
+  await page.waitForTimeout(1500);
+  await page.evaluate(() => {
+    const c = window.__FABRIC_LAB__.controller;
+    const devs = c.getTopology().devices, hosts = c.getTopology().hosts;
+    const g0 = devs.find((d) => d.kind === 'gpu' && d.hostId === hosts[0].id);
+    const g1 = devs.find((d) => d.kind === 'gpu' && d.hostId === hosts[2].id);
+    const r = c.startP2p({ srcId: g0.id, dstId: g1.id, opcode: 'RDMA_WRITE', continuous: true, mb: 64 });
+    c.toggleSoloFlow(r.flowId);
+  });
+  await page.waitForTimeout(1800);
+
+  const detPace = await page.evaluate(() => {
+    const { controller: c, scene: sc, engine: e } = window.__FABRIC_LAB__;
+    const s = sc.flowTrailPool.find((x) => x.mesh.visible && x.curve);
+    const simState = e.getRenderState();
+    const prio = c.getTopology().policy.pfcPriority ?? 3;
+    const segIdx = s.segs.findIndex((sg) => {
+      const lr = sc.linkRtMap.get(sg.linkId);
+      return lr && lr.link.medium === 'eth';
+    });
+    const seg = s.segs[segIdx];
+    const uMid = (seg.u0 + seg.u1) * 0.5;
+    const ui = { ...sc.lastUi, particleFlowScale: 1, soloFlowId: s.flowId, followSoloParticle: false };
+
+    s.cycleT = s.travelSec * uMid;
+    s.speedFactor = 1;
+    s.alertAmt = 0;
+    for (let k = 0; k < 30; k++) sc.updateFlowTrails(1 / 60, simState, ui);
+    const uFree = s.particleU;
+
+    const lm = simState.linkMetrics[seg.linkId];
+    const pausedLm = {
+      ...lm,
+      abPaused: seg.ab ? true : lm.abPaused,
+      baPaused: seg.ab ? lm.baPaused : true,
+      pausedPrioritiesAb: seg.ab ? [prio] : lm.pausedPrioritiesAb,
+      pausedPrioritiesBa: seg.ab ? lm.pausedPrioritiesBa : [prio],
+    };
+    const blockedSim = { ...simState, linkMetrics: { ...simState.linkMetrics, [seg.linkId]: pausedLm } };
+    for (let k = 0; k < 30; k++) sc.updateFlowTrails(1 / 60, blockedSim, ui);
+    const uHoldStart = s.particleU;
+    const alertDuringBrake = s.alertAmt;
+    for (let k = 0; k < 60; k++) sc.updateFlowTrails(1 / 60, blockedSim, ui);
+    const uHoldEnd = s.particleU;
+    const teleDuringHold = sc.getHeroParticleTelemetry();
+    const alertUniformHold = s.mat.uniforms.uAlertAmt.value;
+    const speedFactorHold = s.speedFactor;
+
+    for (let k = 0; k < 120; k++) sc.updateFlowTrails(1 / 60, simState, ui);
+    const uResumed = s.particleU;
+    const alertAfterResume = s.alertAmt;
+
+    return { segIdx, uFree, uHoldStart, uHoldEnd, uResumed, speedFactorHold, alertUniformHold, teleBlock: teleDuringHold?.blockKind, teleHop: teleDuringHold?.hopIndex, alertDuringBrake, alertAfterResume };
+  });
+  console.log('DET PFC PACE:', JSON.stringify(detPace));
+  check(detPace.uFree > (detPace.uMid ?? 0) && detPace.uHoldEnd === detPace.uHoldStart && detPace.speedFactorHold === 0,
+    'PFC PAUSE brakes hero particle to exact full stop (uHoldEnd === uHoldStart)',
+    JSON.stringify(detPace));
+  check(detPace.teleBlock === 'pfc' && detPace.teleHop === detPace.segIdx && detPace.alertUniformHold > 0.4,
+    'Blocked hero particle lights glass warning band and reports hop in telemetry', JSON.stringify(detPace));
+  check(detPace.uResumed > detPace.uHoldEnd + 0.005 && detPace.alertAfterResume < 0.05,
+    'Clearing PFC resumes hero particle from frozen spot and fades warning band', JSON.stringify(detPace));
+
+  // 5B. REAL engine PFC PAUSE end-to-end: incast + small XOFF threshold -> real PAUSE in linkMetrics -> ball stops on that hop
+  await page.evaluate(() => {
+    const c = window.__FABRIC_LAB__.controller;
+    c.toggleSoloFlow(null);
+    c.stopAllTraffic();
+    // Pure PFC storm (disable CC/ECN briefly so DCQCN doesn't absorb queue before XOFF) and tiny XOFF threshold
+    c.updatePolicy({ pfcEnabled: true, ecnEnabled: false, ccEnabled: false, xoffMb: 0.05, xonMb: 0.02, incast: true, backgroundLoad: 0.4 });
+    const devs = c.getTopology().devices, hosts = c.getTopology().hosts;
+    const gpus = hosts.map((h) => devs.find((d) => d.kind === 'gpu' && d.hostId === h.id));
+    for (let i = 0; i < gpus.length; i++) {
+      const dst = gpus[(i + 1) % gpus.length];
+      c.startP2p({ srcId: gpus[i].id, dstId: dst.id, opcode: 'RDMA_WRITE', continuous: true, mb: 128 });
+    }
+  });
+
+  const foundRealPause = await page.waitForFunction(() => {
+    const { scene: sc, engine: e } = window.__FABRIC_LAB__;
+    const sim = e.getRenderState();
+    const fvs = sim.flowVisuals.filter((f) => f.kind === 'p2p' || f.kind === 'verbs');
+    const prio = window.__FABRIC_LAB__.controller.getTopology().policy.pfcPriority ?? 3;
+    for (const fv of fvs) {
+      for (const lid of fv.pathLinkIds) {
+        const lm = sim.linkMetrics[lid];
+        if (!lm) continue;
+        // Check traversal direction on this link
+        let prev = fv.srcId;
+        let ab = true;
+        for (const plid of fv.pathLinkIds) {
+          if (plid === lid) {
+            // find link endpoints via scene linkRtMap
+            const lr = sc.linkRtMap.get(plid);
+            ab = lr ? lr.link.a === prev : true;
+            break;
+          }
+          const lr = sc.linkRtMap.get(plid);
+          if (lr) prev = lr.link.a === prev ? lr.link.b : lr.link.a;
+        }
+        const pausedHere = ab
+          ? (lm.pausedPrioritiesAb?.length ? lm.pausedPrioritiesAb.includes(prio) : lm.abPaused)
+          : (lm.pausedPrioritiesBa?.length ? lm.pausedPrioritiesBa.includes(prio) : lm.baPaused);
+        if (pausedHere && sc.linkRtMap.get(lid)?.link.medium === 'eth') {
+          return { flowId: fv.id, linkId: lid };
+        }
+      }
+    }
+    return false;
+  }, null, { timeout: 20000 }).then((h) => h.jsonValue()).catch(() => null);
+  console.log('REAL PFC PAUSED LINK FOUND:', JSON.stringify(foundRealPause));
+  check(Boolean(foundRealPause), 'Real engine produced PFC PAUSE on a link along an active P2P flow route', JSON.stringify(foundRealPause));
+
+  if (foundRealPause) {
+    // Solo that flow and place ball on the currently-paused segment, driven purely by real sim loop & real linkMetrics
+    await page.evaluate(({ flowId, linkId }) => {
+      const c = window.__FABRIC_LAB__.controller;
+      c.toggleSoloFlow(flowId);
+      const sc = window.__FABRIC_LAB__.scene;
+      const s = sc.flowTrailPool.find((x) => x.mesh.visible && x.flowId === flowId);
+      if (s) {
+        const idx = s.segs.findIndex((sg) => sg.linkId === linkId);
+        if (idx >= 0) s.cycleT = s.travelSec * ((s.segs[idx].u0 + s.segs[idx].u1) * 0.5);
+      }
+    }, foundRealPause);
+    await page.waitForTimeout(600); // braking time
+
+    // If pause cleared early due to CC/XON, sample whenever ball is on a currently paused segment instead (poll over 5s)
+    const realFreeze = await page.evaluate(async ({ linkId }) => {
+      const { controller: c, scene: sc, engine: e } = window.__FABRIC_LAB__;
+      const s = sc.flowTrailPool.find((x) => x.mesh.visible && x.curve);
+      const prio = c.getTopology().policy.pfcPriority ?? 3;
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      for (let attempt = 0; attempt < 25; attempt++) {
+        const segIdx = s.segs.findIndex((sg) => {
+          const lm = e.getRenderState().linkMetrics[sg.linkId];
+          if (!lm || !lm.pausedPrioritiesAb) return false;
+          return sg.ab ? lm.pausedPrioritiesAb.includes(prio) : lm.pausedPrioritiesBa.includes(prio);
+        });
+        if (segIdx >= 0) {
+          s.cycleT = s.travelSec * ((s.segs[segIdx].u0 + s.segs[segIdx].u1) * 0.5);
+          await sleep(700); // let brake settle while real loop renders
+          // Check still paused & frozen over next 450ms
+          const uA = s.particleU;
+          await sleep(450);
+          const uB = s.particleU;
+          const tele = sc.getHeroParticleTelemetry();
+          if (Math.abs(uB - uA) < 1e-9 && tele?.blockKind === 'pfc' && tele?.speedFactor === 0) {
+            return { ok: true, uA, uB, linkId: s.segs[segIdx].linkId, speedFactor: tele.speedFactor, blockKind: tele.blockKind, alertAmt: s.alertAmt };
+          }
+        }
+        await sleep(200);
+      }
+      return { ok: false };
+    }, foundRealPause);
+
+    console.log('REAL ENGINE PFC FREEZE:', JSON.stringify(realFreeze));
+    check(realFreeze.ok === true, 'Real engine PFC PAUSE freezes hero particle inside glass channel (uB === uA, speedFactor=0)', JSON.stringify(realFreeze));
+
+    // Frame camera nicely on the blocked ball and let snapshot (0.2s cadence) + React render the status card
+    await page.evaluate(() => {
+      const sc = window.__FABRIC_LAB__.scene;
+      const s = sc.flowTrailPool.find((x) => x.mesh.visible && x.particleGroup.visible);
+      if (s) {
+        const p = s.particlePos;
+        sc.flightActive = false;
+        sc.controls.target.set(p.x, p.y - 0.4, p.z);
+        sc.camera.position.set(p.x + 10, p.y + 8, p.z + 13);
+        sc.controls.update();
+      }
+    });
+    await page.waitForTimeout(400);
+    const cardText = await page.locator('[data-testid="hero-particle-status"]').textContent().catch(() => '');
+    const hereBadges = await page.getByText('● 小球在此').count();
+    console.log('HERO STATUS CARD:', cardText, 'hereBadges=', hereBadges);
+    check(Boolean(cardText && cardText.includes('PFC PAUSE')) && hereBadges >= 1,
+      'Solo flow card shows live PFC pause status and highlights current hop as 小球在此',
+      `card="${cardText}" badges=${hereBadges}`);
+    await page.screenshot({ path: join(SHOT_DIR, 'channel-pfc-blocked.png') });
+  }
+
   check(errors.length === 0, 'Zero console/page errors during channel E2E', JSON.stringify(errors.slice(0, 5)));
 } finally {
   await browser.close();

@@ -1361,7 +1361,8 @@ export class SimEngine implements ISimEngine {
       if (g.status !== 'active') continue;
       if (activeIdx >= cached.length) return true;
       const item = cached[activeIdx];
-      if (item.id !== g.id || item.kind !== g.kind || item.color !== g.color || item.pathLinkIds !== g.pathLinkIdsFull) {
+      const curPrio = g.subFlows[0]?.prio ?? (g.isTcp ? 0 : this.topology.policy.pfcPriority);
+      if (item.id !== g.id || item.kind !== g.kind || item.color !== g.color || item.pathLinkIds !== g.pathLinkIdsFull || item.priority !== curPrio) {
         return true;
       }
       activeIdx++;
@@ -1383,6 +1384,7 @@ export class SimEngine implements ISimEngine {
         color: g.color,
         kind: g.kind,
         pathLinkIds: g.pathLinkIdsFull, // read-only reference shared with FlowGroup (no per-refresh slice allocation)
+        priority: g.subFlows[0]?.prio ?? (g.isTcp ? 0 : this.topology.policy.pfcPriority),
       });
     }
     this.renderState.flowVisuals = next;

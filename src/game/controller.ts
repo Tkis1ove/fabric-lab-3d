@@ -2202,6 +2202,7 @@ export class GameController implements IGameController {
       soloFlowId: this.soloFlowId,
       soloFlowPath: this.soloFlowId ? this.buildSoloFlowPath() : null,
       followSoloParticle: this.followSoloParticle && Boolean(this.soloFlowId),
+      heroParticle: this.scene.getHeroParticleTelemetry?.() ?? null,
       deviceDetail: this.selection.deviceId ? this.buildDeviceDetail(this.selection.deviceId) : null,
       linkDetail: this.selection.linkId ? this.buildLinkDetail(this.selection.linkId) : null,
       packetDetail,

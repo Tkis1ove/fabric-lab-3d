@@ -431,6 +431,25 @@ export interface FlowVisualInfo {
   kind: FlowSummary['kind'];
   /** Ordered link IDs along source -> destination path (read-only reference; do not mutate). */
   pathLinkIds: readonly string[];
+  /** Data-plane PFC priority of this flow (TCP uses 0, RDMA uses policy.pfcPriority); used to scope PFC pause on hero particle. */
+  priority?: number;
+}
+
+export type HeroBlockKind = 'none' | 'pfc' | 'credit' | 'queue' | 'down';
+
+/** Live telemetry of the primary/solo glass channel's traveling hero particle (sampled into UiSnapshot at UI cadence). */
+export interface HeroParticleTelemetry {
+  flowId: string;
+  progress: number; // 0..1 position along the channel (1 during arrival pulse)
+  arriving: boolean; // true during destination arrival pulse
+  hopIndex: number; // 0-based current link segment index (=== hopCount when arrived)
+  hopCount: number;
+  fromLabel: string;
+  toLabel: string;
+  linkId: string | null;
+  speedFactor: number; // smoothed 0..1 pace multiplier relative to nominal free-flow pace
+  blockKind: HeroBlockKind;
+  pausedPriority?: number;
 }
 
 export interface SimRenderState {
@@ -784,6 +803,7 @@ export interface UiSnapshot {
   soloFlowId: string | null;
   soloFlowPath: SoloFlowPathInfo | null;
   followSoloParticle: boolean;
+  heroParticle: HeroParticleTelemetry | null;
   linkDetail: LinkDetail | null;
   packetDetail: PacketInspection | null;
   verbs: VerbsLabState;

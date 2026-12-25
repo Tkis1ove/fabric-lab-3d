@@ -4,7 +4,7 @@
  */
 import type {
   AccessFlags, AppMode, BenchmarkRow, CollectiveAlgo, CqeRecord, DeviceKind, DeviceMetric,
-  EventLogEntry, FabricKind, FlowSummary, InteractionMode, LayerVisibility, LinkMedium, LinkMetric,
+  EventLogEntry, FabricKind, FlowSummary, HeroParticleTelemetry, InteractionMode, LayerVisibility, LinkMedium, LinkMetric,
   NetworkPolicy, PacketInspection, PcieBandwidthEstimate, PresetParams, QPState, QpSummary,
   Quality, RouteOptions, RouteResult, SceneUiState, SimRenderState, StatsSummary, SwitchForwardRow,
   TimeSample, Topology, TopologyCapacitySummary, TopologyIssue, TopologyPattern, UiSnapshot, VerbFaultKind,
@@ -160,7 +160,9 @@ export interface ISceneManager {
   setAutoRotate(on: boolean): void;
   getProbe(): { x: number; y: number; z: number };
   getStats(): SceneRenderStats;
+  getHeroParticleTelemetry?(): HeroParticleTelemetry | null;
 }
+
 
 /* ===================== Game controller (React ↔ engine/scene bridge) ===================== */
 

@@ -2,9 +2,12 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { computeSegmentPace } from './channelCongestion';
 import type {
   Device,
   DeviceMetric,
+  HeroBlockKind,
+  HeroParticleTelemetry,
   Link,
   LinkMedium,
   LinkMetric,
@@ -381,7 +384,15 @@ export class SceneManager implements ISceneManager {
     particleU: number;
     hopGates: { pos: THREE.Vector3; quat: THREE.Quaternion; kind: 'portal' | 'hop'; u: number }[];
     risers: { mid: THREE.Vector3; quat: THREE.Quaternion; len: number }[];
+    segs: { linkId: string; ab: boolean; u0: number; u1: number; fromLabel: string; toLabel: string }[];
+    speedFactor: number; // smoothed local pace multiplier (0 when PFC-paused / link down)
+    alertAmt: number; // 0..1 smooth alert band intensity on glass around a blocked particle
+    blockKind: HeroBlockKind;
+    pausedPriority: number | undefined;
+    pfcHoldLinkId: string | null; // hysteresis hold so rapid XOFF/XON flapping keeps ball smoothly parked instead of buzzing
+    pfcHoldTimer: number;
   }[] = [];
+  private heroTelemetry: HeroParticleTelemetry | null = null;
   private activeTrailsByFlowId = new Map<string, (typeof this.flowTrailPool)[number]>();
   private emptyTrailGeo!: THREE.BufferGeometry;
   private flowArrowPool!: InstPool;
@@ -846,6 +857,10 @@ export class SceneManager implements ISceneManager {
         uniforms: {
           uColor: { value: new THREE.Color(0x38bdf8) },
           uOpacity: { value: 0.3 },
+          uAlertPos: { value: new THREE.Vector3() },
+          uAlertColor: { value: new THREE.Color(SEM.pfc) },
+          uAlertAmt: { value: 0 },
+          uAlertRadius: { value: 2.4 },
         },
         vertexShader: `
           varying vec3 vNormalW;
@@ -860,6 +875,10 @@ export class SceneManager implements ISceneManager {
         fragmentShader: `
           uniform vec3 uColor;
           uniform float uOpacity;
+          uniform vec3 uAlertPos;
+          uniform vec3 uAlertColor;
+          uniform float uAlertAmt;
+          uniform float uAlertRadius;
           varying vec3 vNormalW;
           varying vec3 vPosW;
           void main() {
@@ -876,6 +895,12 @@ export class SceneManager implements ISceneManager {
             float spec = spec1 + spec2;
             float alpha = clamp(uOpacity * (0.85 + 1.4 * fresnel) + spec * 0.5, 0.0, 0.88);
             vec3 col = uColor * (0.78 + 0.65 * fresnel) + vec3(1.0, 0.98, 0.95) * spec * 0.85;
+            if (uAlertAmt > 0.001) {
+              float dA = distance(vPosW, uAlertPos) / uAlertRadius;
+              float band = exp(-dA * dA * 2.2) * uAlertAmt;
+              col = mix(col, uAlertColor * 1.25, clamp(band * 0.92, 0.0, 1.0));
+              alpha = clamp(alpha + band * 0.45, 0.0, 0.95);
+            }
             gl_FragColor = vec4(col, alpha);
             #include <tonemapping_fragment>
             #include <colorspace_fragment>
@@ -905,7 +930,8 @@ export class SceneManager implements ISceneManager {
         mesh, mat, curve: null, segMap: new Map(), flowId: '', linkSeq: null, flowCount: 0, ox: 0, oz: 0, ownedGeo: null,
         channelRadius: 0.26, particleGroup, ball, ballMat, halo, haloMat,
         cycleT: i * 0.83, travelSec: 8, particlePos: new THREE.Vector3(), particleU: 0,
-        hopGates: [], risers: [],
+        hopGates: [], risers: [], segs: [], speedFactor: 1, alertAmt: 0, blockKind: 'none', pausedPriority: undefined,
+        pfcHoldLinkId: null, pfcHoldTimer: 0,
       });
     }
 
@@ -3088,9 +3114,17 @@ export class SceneManager implements ISceneManager {
       s.segMap.clear();
       s.hopGates = [];
       s.risers = [];
+      s.segs = [];
+      s.speedFactor = 1;
+      s.alertAmt = 0;
+      s.blockKind = 'none';
+      s.pausedPriority = undefined;
+      s.pfcHoldLinkId = null;
+      s.pfcHoldTimer = 0;
       if (s.ownedGeo) { s.ownedGeo.dispose(); s.ownedGeo = null; }
       s.mesh.geometry = this.emptyTrailGeo;
     }
+    this.heroTelemetry = null;
     if (this.flowArrowPool) { this.flowArrowPool.begin(); this.flowArrowPool.end(); }
     if (this.flowEndPool) { this.flowEndPool.begin(); this.flowEndPool.end(); }
     if (this.flowGatePool) { this.flowGatePool.begin(); this.flowGatePool.end(); }
@@ -3174,7 +3208,7 @@ export class SceneManager implements ISceneManager {
 
     const pts: THREE.Vector3[] = [];
     const nodePtIdx: number[] = [];
-    const segEntries: { linkId: string; startIdx: number; endIdx: number; ab: boolean }[] = [];
+    const segEntries: { linkId: string; startIdx: number; endIdx: number; ab: boolean; fromLabel: string; toLabel: string }[] = [];
     const SAMPLES_PER_HOP = 8;
 
     if (nodePts.length >= 2) {
@@ -3200,7 +3234,7 @@ export class SceneManager implements ISceneManager {
         }
         const endIdx = pts.length - 1;
         nodePtIdx.push(endIdx);
-        segEntries.push({ linkId: hopLrs[k].linkId, startIdx, endIdx, ab: hopLrs[k].ab });
+        segEntries.push({ linkId: hopLrs[k].linkId, startIdx, endIdx, ab: hopLrs[k].ab, fromLabel: nodeRts[k].device.label, toLabel: nodeRts[k + 1].device.label });
       }
     }
 
@@ -3229,12 +3263,12 @@ export class SceneManager implements ISceneManager {
     };
 
     const segMap = new Map<string, { u0: number; u1: number; ab: boolean }>();
+    const segs: { linkId: string; ab: boolean; u0: number; u1: number; fromLabel: string; toLabel: string }[] = [];
     for (const se of segEntries) {
-      segMap.set(se.linkId, {
-        u0: arcFractionAt(se.startIdx),
-        u1: arcFractionAt(se.endIdx),
-        ab: se.ab,
-      });
+      const u0 = arcFractionAt(se.startIdx);
+      const u1 = arcFractionAt(se.endIdx);
+      segMap.set(se.linkId, { u0, u1, ab: se.ab });
+      segs.push({ linkId: se.linkId, ab: se.ab, u0, u1, fromLabel: se.fromLabel, toLabel: se.toLabel });
     }
 
     // Precompute hop gate rings (at u positions of every hop node) and patch-cord risers down to each device
@@ -3271,6 +3305,13 @@ export class SceneManager implements ISceneManager {
     s.mesh.geometry = geo;
     s.curve = curve;
     s.segMap = segMap;
+    s.segs = segs;
+    s.speedFactor = 1;
+    s.alertAmt = 0;
+    s.blockKind = 'none';
+    s.pausedPriority = undefined;
+    s.pfcHoldLinkId = null;
+    s.pfcHoldTimer = 0;
     s.hopGates = hopGates;
     s.risers = risers;
     s.flowId = fv.id;
@@ -3295,6 +3336,7 @@ export class SceneManager implements ISceneManager {
       this.flowRiserPool.end();
       this.activeTrailsByFlowId.clear();
       this.lastSoloCameraFlowId = null;
+      this.heroTelemetry = null;
       for (const s of this.flowTrailPool) { s.mesh.visible = false; s.particleGroup.visible = false; }
       return;
     }
@@ -3310,7 +3352,10 @@ export class SceneManager implements ISceneManager {
     const list = ui.soloFlowId ? fvs.filter((f) => f.id === ui.soloFlowId).slice(0, 1) : ordered.slice(0, 6);
     const visCount = list.length;
     this.activeTrailsByFlowId.clear();
+    this.heroTelemetry = null;
     const scaleTime = Math.max(0, Number.isFinite(ui.particleFlowScale) ? ui.particleFlowScale : 1);
+    const defaultPfcPrio = this.topology?.policy.pfcPriority ?? 3;
+    const pfcEnabled = this.topology?.policy.pfcEnabled ?? true;
 
     for (let i = 0; i < this.flowTrailPool.length; i++) {
       const s = this.flowTrailPool[i];
@@ -3334,11 +3379,72 @@ export class SceneManager implements ISceneManager {
       s.mesh.visible = true;
       s.mesh.userData.flowId = fv.id;
 
-      // One bright hero particle traveling the whole channel once from source (u=0) to destination (u=1), then arrival pulse & relaunch
+      // Congestion-aware hero journey: local pace on the current link segment responds to real PFC pause (for this flow's
+      // priority), IB credits, queue/utilization congestion and link status. Sim pause (particleFlowScale=0) still freezes position.
       const holdSec = 0.9;
       const cycleSec = s.travelSec + holdSec;
-      s.cycleT += dtReal * scaleTime;
-      if (s.cycleT >= cycleSec) s.cycleT = s.cycleT % cycleSec;
+      const travelingBefore = s.cycleT < s.travelSec;
+      const uNow = travelingBefore ? Math.max(0, Math.min(1, s.cycleT / s.travelSec)) : 1;
+      let segIdx = s.segs.findIndex((sg) => uNow >= sg.u0 - 1e-4 && uNow <= sg.u1 + 1e-4);
+      if (segIdx < 0 && s.segs.length > 0) {
+        let bestD = Infinity;
+        for (let k = 0; k < s.segs.length; k++) {
+          const d = Math.abs(uNow - (s.segs[k].u0 + s.segs[k].u1) * 0.5);
+          if (d < bestD) { bestD = d; segIdx = k; }
+        }
+      }
+      const seg = segIdx >= 0 ? s.segs[segIdx] : null;
+
+      let targetFactor = 1;
+      let kind: HeroBlockKind = 'none';
+      let pausedPriority: number | undefined = undefined;
+      if (travelingBefore && seg) {
+        const lr = this.linkRtMap.get(seg.linkId);
+        const pace = computeSegmentPace({
+          medium: lr?.link.medium ?? 'ib',
+          status: lr?.link.status ?? 'up',
+          metric: simState.linkMetrics[seg.linkId],
+          isAB: seg.ab,
+          flowPriority: fv.priority ?? defaultPfcPrio,
+          pfcEnabled,
+          visualTimeSec: this.visualTime,
+        });
+        targetFactor = pace.factor;
+        kind = pace.kind;
+        pausedPriority = pace.pausedPriority;
+
+        // Backpressure hysteresis hold: refresh a 0.85s hold window on every PAUSE observation on this link segment.
+        // Sustained congestion with rapid XON/XOFF oscillation keeps the hero parked & readable; only a link that stays
+        // genuinely free of PFC pauses for 0.85s releases the particle to accelerate again.
+        if (kind === 'pfc') {
+          s.pfcHoldLinkId = seg.linkId;
+          s.pfcHoldTimer = 0.85;
+        } else if (s.pfcHoldLinkId !== seg.linkId) {
+          s.pfcHoldTimer = 0;
+          s.pfcHoldLinkId = null;
+        } else if (s.pfcHoldTimer > 0) {
+          s.pfcHoldTimer = Math.max(0, s.pfcHoldTimer - dtReal);
+        }
+        if (s.pfcHoldTimer > 0 && s.pfcHoldLinkId === seg.linkId && kind !== 'down') {
+          targetFactor = 0;
+          kind = 'pfc';
+          pausedPriority = pausedPriority ?? fv.priority ?? defaultPfcPrio;
+        }
+      } else {
+        s.pfcHoldTimer = 0;
+        s.pfcHoldLinkId = null;
+      }
+      const braking = targetFactor < s.speedFactor;
+      s.speedFactor += (targetFactor - s.speedFactor) * (1 - Math.exp(-dtReal * (braking ? 18 : 4.5)));
+      if (targetFactor === 0 && s.speedFactor < 0.012) s.speedFactor = 0;
+      s.blockKind = kind;
+      s.pausedPriority = pausedPriority;
+
+      s.cycleT += dtReal * scaleTime * s.speedFactor;
+      if (s.cycleT >= cycleSec) {
+        s.cycleT = s.cycleT % cycleSec;
+        s.speedFactor = 1;
+      }
 
       let u = 0;
       let sMul = 1;
@@ -3354,13 +3460,41 @@ export class SceneManager implements ISceneManager {
       s.particleGroup.position.copy(s.particlePos);
       s.particleU = u;
 
+      // Blocked hero particle glows & breathes in place while a warning band lights up the glass tube around it
+      const targetAlert = kind === 'none' ? 0 : (kind === 'queue' ? Math.max(0, Math.min(1, (0.65 - s.speedFactor) * 2.5)) : 1);
+      s.alertAmt += (targetAlert - s.alertAmt) * (1 - Math.exp(-dtReal * 9));
+      if (s.alertAmt < 0.005) s.alertAmt = 0;
+      const alertCol = kind === 'pfc' ? C_PFC : (kind === 'down' ? C_DROP : C_AMBER);
+
       const pr = s.channelRadius * 0.56; // ball fits INSIDE glass channel with visible margin around it
       s.ball.scale.setScalar(pr * sMul);
-      s.halo.scale.setScalar(pr * 5.8 * sMul);
-      s.ballMat.color.set(fv.color).lerp(_white, 0.72); // bright near-white luminous core tinted by flow color
-      s.haloMat.color.set(fv.color).lerp(_white, 0.12);
-      s.haloMat.opacity = 0.95 * Math.min(1, sMul);
+      s.halo.scale.setScalar(pr * (5.8 + 1.2 * s.alertAmt) * sMul);
+      s.ballMat.color.set(fv.color).lerp(_white, 0.72).lerp(alertCol, s.alertAmt * 0.88);
+      s.haloMat.color.set(fv.color).lerp(_white, 0.12).lerp(alertCol, s.alertAmt);
+      const baseHaloOp = 0.95 * Math.min(1, sMul);
+      const pulseHaloOp = 0.55 + 0.4 * (0.5 + 0.5 * Math.sin(this.visualTime * 8));
+      s.haloMat.opacity = Math.min(1, baseHaloOp * (1 - s.alertAmt) + pulseHaloOp * s.alertAmt);
+      s.mat.uniforms.uAlertPos.value.copy(s.particlePos);
+      s.mat.uniforms.uAlertColor.value.copy(alertCol);
+      s.mat.uniforms.uAlertAmt.value = s.alertAmt * (0.8 + 0.18 * Math.sin(this.visualTime * 8));
       s.particleGroup.visible = true;
+
+      if (i === 0) {
+        const arrived = s.cycleT >= s.travelSec;
+        this.heroTelemetry = {
+          flowId: fv.id,
+          progress: u,
+          arriving: arrived,
+          hopIndex: arrived ? s.segs.length : Math.max(0, segIdx),
+          hopCount: s.segs.length,
+          fromLabel: seg ? seg.fromLabel : fv.srcLabel,
+          toLabel: seg ? seg.toLabel : fv.dstLabel,
+          linkId: arrived ? null : (seg ? seg.linkId : null),
+          speedFactor: s.speedFactor,
+          blockKind: arrived ? 'none' : kind,
+          pausedPriority: arrived ? undefined : pausedPriority,
+        };
+      }
       this.activeTrailsByFlowId.set(fv.id, s);
 
       // Patch-cord risers connecting each hop's physical device up to its channel gate
@@ -3430,6 +3564,10 @@ export class SceneManager implements ISceneManager {
     this.flowEndPool.end();
     this.flowGatePool.end();
     this.flowRiserPool.end();
+  }
+
+  getHeroParticleTelemetry(): HeroParticleTelemetry | null {
+    return this.heroTelemetry;
   }
 
   private computeFlowStyle(

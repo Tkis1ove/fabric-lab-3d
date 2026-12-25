@@ -106,6 +106,27 @@ describe('Controller flow color mode & solo flow state machine', () => {
     expect(c.getUiSnapshot().soloFlowId).toBe(f1);
     expect(c.getUiSnapshot().heatmapMode).toBe('flow');
 
+    // Solo flow hop-by-hop path list metadata is populated & ordered end-to-end
+    const sp = c.getUiSnapshot().soloFlowPath;
+    expect(sp, 'soloFlowPath should be present while soloing an active flow').not.toBeNull();
+    expect(sp!.nodes.length).toBeGreaterThanOrEqual(3);
+    expect(sp!.nodes[0].deviceId).toBe(gpus[0].id);
+    expect(sp!.nodes[sp!.nodes.length - 1].deviceId).toBe(gpus[5].id);
+    for (let i = 0; i < sp!.nodes.length; i++) {
+      if (i < sp!.nodes.length - 1) {
+        expect(sp!.nodes[i].linkToNext, `node ${i} linkToNext`).not.toBeNull();
+        expect(Number.isFinite(sp!.nodes[i].linkToNext!.speedGbps)).toBe(true);
+      } else {
+        expect(sp!.nodes[i].linkToNext).toBeNull();
+      }
+    }
+
+    // Toggling off clears soloFlowPath
+    c.toggleSoloFlow(f1);
+    expect(c.getUiSnapshot().soloFlowPath).toBeNull();
+    c.toggleSoloFlow(f1);
+    expect(c.getUiSnapshot().soloFlowId).toBe(f1);
+
     // Toggling same flow again clears solo
     c.toggleSoloFlow(f1);
     expect(c.getUiSnapshot().soloFlowId).toBe(null);

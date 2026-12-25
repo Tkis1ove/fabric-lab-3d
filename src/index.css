@@ -1299,3 +1299,40 @@ p.fl-part-focus { padding: 7px 10px; }
 .fl-solo-banner button { border: 0; background: rgba(56,242,208,.18); color: #d8fff7; border-radius: 4px; padding: 2px 8px; font-size: 10.5px; cursor: pointer; }
 .fl-flow-row.is-solo { background: rgba(56,242,208,.07); }
 .fl-flow-row.is-solo .fl-flow-color { width: 11px; height: 11px; box-shadow: 0 0 0 2px rgba(255,255,255,.22); }
+
+/* ===== Solo flow hop-by-hop path stepper card ===== */
+.fl-solo-path-card { background: linear-gradient(165deg, rgba(20,38,62,.95), rgba(11,21,37,.96)); }
+.fl-solo-path-title { display: inline-flex; align-items: center; gap: 7px; }
+.fl-solo-path-dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; box-shadow: 0 0 8px currentColor; }
+.fl-solo-path-sub { margin: 8px 0 8px; }
+.fl-solo-path-pair { font-size: 12.5px; color: #eef7ff; font-weight: 650; }
+.fl-solo-path-meta { font-size: 11px; color: #93aacd; margin-top: 3px; }
+.fl-solo-health { padding: 6px 9px; border-radius: 7px; font-size: 11px; line-height: 1.4; margin-bottom: 8px; }
+.fl-solo-health.is-ok { background: rgba(74,222,128,.09); border: 1px solid rgba(74,222,128,.24); color: #86efac; }
+.fl-solo-health.is-warn { background: rgba(251,146,60,.11); border: 1px solid rgba(251,146,60,.32); color: #fdba74; }
+.fl-solo-path-actions { display: flex; gap: 5px; align-items: center; margin-bottom: 10px; }
+.fl-solo-hop-list { display: flex; flex-direction: column; max-height: 380px; overflow-y: auto; padding-right: 2px; }
+.fl-solo-hop__node { display: flex; align-items: center; gap: 9px; width: 100%; padding: 6px 8px; border-radius: 7px; border: 1px solid rgba(120,170,255,.15); background: rgba(12,23,40,.88); color: #e3eefc; cursor: pointer; text-align: left; transition: all .14s; }
+.fl-solo-hop__node:hover { border-color: rgba(56,242,208,.42); }
+.fl-solo-hop__node.is-active { background: rgba(56,242,208,.11); border-color: rgba(56,242,208,.45); }
+.fl-solo-hop__num { width: 22px; height: 22px; border-radius: 50%; border: 1px solid rgba(120,170,255,.3); display: grid; place-items: center; font-size: 11px; font-weight: 700; color: #cfe2ff; flex: none; font-family: var(--fl-mono); }
+.fl-solo-hop__main { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; }
+.fl-solo-hop__label { display: flex; align-items: center; gap: 6px; }
+.fl-solo-hop__label strong { font-size: 12px; color: #f0f7ff; }
+.fl-solo-hop__tag { font-style: normal; font-size: 9.5px; color: var(--fl-cyan); background: rgba(56,242,208,.12); padding: 0 5px; border-radius: 4px; }
+.fl-solo-hop__main small { font-size: 10.5px; color: #8ea9cf; }
+.fl-solo-hop__arrow { color: #7b93b8; flex: none; }
+.fl-solo-hop__conn { display: flex; align-items: center; gap: 9px; padding: 4px 8px 4px 15px; }
+.fl-solo-hop__conn-arrow { color: #6e87ad; flex: none; margin-left: 6px; }
+.fl-solo-hop__conn-body { flex: 1; padding: 4px 8px; border-radius: 6px; background: rgba(15,28,48,.6); border: 1px dashed rgba(120,170,255,.14); }
+.fl-solo-hop__conn-top { display: flex; align-items: center; gap: 8px; font-size: 10.5px; color: #a9c1e4; flex-wrap: wrap; }
+.fl-solo-hop__med { color: #7dd3fc; font-weight: 600; }
+.fl-solo-hop__util { margin-left: auto; font-weight: 600; color: #d6e6ff; }
+.fl-solo-hop__conn.is-warm .fl-solo-hop__util { color: #fbbf24; }
+.fl-solo-hop__conn-bottom { font-size: 10.5px; color: #8199be; margin-top: 2px; }
+.fl-solo-hop__conn.is-bad .fl-solo-hop__conn-body { background: rgba(251,77,109,.1); border-color: rgba(251,77,109,.35); }
+.fl-solo-hop__bad { color: #fda4af; font-weight: 600; font-size: 10.5px; }
+.fl-solo-hop__conn.is-warm .fl-solo-hop__conn-bottom { color: #fcd34d; }
+.fl-solo-hop-nav { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.fl-solo-hop-nav__pos { font-size: 11px; color: var(--fl-cyan); font-family: var(--fl-mono); min-width: 34px; text-align: center; }
+.fl-solo-path-footnote { margin-top: 7px !important; font-size: 10.5px !important; color: #7f98bc !important; display: flex; align-items: center; gap: 5px; }

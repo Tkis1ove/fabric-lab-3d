@@ -28,8 +28,19 @@ import { explodeLayerKeysForDevice, getExplodedPartSpec, variantKeyForDeviceMode
 import type { Device } from '@/game/model'
 import { useUi } from './uiContext'
 import { ConfirmButton, FoldCard, InlineNotice, Meter } from './uiPrimitives'
+import SoloFlowPathCard from './SoloFlowPathCard'
 
 export default function RightInspector() {
+  const { snapshot } = useUi()
+  return (
+    <>
+      {snapshot.soloFlowId && snapshot.soloFlowPath && <SoloFlowPathCard />}
+      <RightInspectorBody />
+    </>
+  )
+}
+
+function RightInspectorBody() {
   const { snapshot, setRightTab } = useUi()
   const packetSelected = snapshot.selection.packetId !== null && snapshot.packetDetail
   const detailDeviceId = snapshot.selection.deviceId

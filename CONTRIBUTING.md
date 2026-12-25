@@ -181,7 +181,7 @@ buildPacketHeader(input: PacketHeaderInput): HeaderExplanation
 
 - **业务数据流按流分色**：仿真分组 `FlowGroup.color` 是纯展示属性（**严禁在仿真逻辑里读 `.color` 做业务判断**），新流通过 `nextFlowPaletteColor()` 选取当前活跃流中用得最少的调色盘色，保证并发点对点流颜色不同；`SimEngine.getRenderState().flowVisuals` 每约 0.2s（或增删流量强制刷新时）向 3D 层输出活跃流的颜色与有序 `pathLinkIds`。
 - **3D 渲染分工**（`SceneManager.ts`）：`heatmapMode === 'flow'`（默认）时隐藏旧的逐链路 `flowMesh` 叠加光带，改用 `updateFlowTrails` 为每条活跃流构建一条**端到端连续的 `TubeGeometry` 轨迹线**（最多 12 槽位池化复用，仅在流集合/路径引用变化时重建几何，`NormalBlending` 非发光叠加）；轨迹按依次经过的节点位置构建、共享链路按槽位横向偏移分道；飞行数据块在 `computeTokenWorldPos` 中通过 `segMap` 直接映射到所属流 `curve.getPoint(u)` 的轨迹中心上飞行，且只绘制在可见轨迹上的业务流数据包。链路 `heatmapMode !== 'flow'`（利用率/队列/PFC 等热力模式）才使用旧的 `flowMesh` 色阶光带。物理线缆在 `flow` 模式下统一染深灰蓝底色，避免彩色空闲线缆干扰流轨迹。
-- **控制反馈包与反馈层**：常规 ACK（`ack`）与 IB FCP 信用返还（`fcp`）数量极大，受 `layerVisibility.feedbackPackets` 开关控制（默认 `false` 隐藏，避免绿色碎块噪声）；`PFC`（`pfc`）、`CNP`（`cnp`）、`SM` 管理包不受该开关影响，保留固定协议语义色。`soloFlowId` 非空时只画这一条流的轨迹与它的数据包/反馈包。
+- **控制反馈包与反馈层**：常规 ACK（`ack`）与 IB FCP 信用返还（`fcp`）数量极大，受 `layerVisibility.feedbackPackets` 开关控制（默认 `false` 隐藏，避免绿色碎块噪声）；`PFC`（`pfc`）、`CNP`（`cnp`）、`SM` 管理包不受该开关影响，保留固定协议语义色。`soloFlowId` 非空时只画这一条流的轨迹与它的数据包/反馈包（开启 `feedbackPackets` 时仅放行 `soloFlowLinks` 路径链路上的通用 FCP/ACK 包）。右侧「单流逐跳路径」清单（`src/components/SoloFlowPathCard.tsx`）读取快照 `soloFlowPath`（由 `GameController.buildSoloFlowPath()` 从 `flowVisuals` 有序 `pathLinkIds` 串接节点并附方向利用率/队列/PFC 指标），仅在 `soloFlowId` 非空时构建，无聚焦流时为零开销。
 - **悬停指示器**：`hoverPool` 使用 48 段细圆环配合按 `footprint.x / footprint.z` 独立缩放的椭圆柔光（设备 accent 色，半透明叠加），**禁止**改回按 `max(footprint)` 画地面纯白大方框（长条形 PCIe 卡会画出超出卡宽数格的假白梁）。
 
 ### G. 新增设备外观或 3D 交互

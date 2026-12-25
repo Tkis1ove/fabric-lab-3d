@@ -714,6 +714,37 @@ export interface ResultModalData {
   objectives: ObjectiveProgress[];
 }
 
+export interface SoloFlowPathLink {
+  linkId: string;
+  medium: LinkMedium;
+  speedGbps: number; // effective speedGbps * health
+  utilPct: number; // utilization in the flow traversal direction (0..100+)
+  queueMb: number;
+  paused: boolean; // PFC paused in traversal direction
+  status: LinkStatus;
+}
+
+export interface SoloFlowPathNode {
+  deviceId: string;
+  label: string;
+  kind: DeviceKind;
+  enabled: boolean;
+  linkToNext: SoloFlowPathLink | null; // null on the destination node
+}
+
+export interface SoloFlowPathInfo {
+  flowId: string;
+  label: string;
+  srcLabel: string;
+  dstLabel: string;
+  color: string;
+  rateGbps: number;
+  nodes: SoloFlowPathNode[];
+  pausedCount: number;
+  congestedCount: number;
+  downCount: number;
+}
+
 export interface UiSnapshot {
   phase: GamePhase;
   mode: AppMode;
@@ -751,6 +782,7 @@ export interface UiSnapshot {
   deviceDetail: DeviceDetail | null;
   explode: ExplodeUiState;
   soloFlowId: string | null;
+  soloFlowPath: SoloFlowPathInfo | null;
   linkDetail: LinkDetail | null;
   packetDetail: PacketInspection | null;
   verbs: VerbsLabState;

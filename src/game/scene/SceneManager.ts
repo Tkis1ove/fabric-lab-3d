@@ -3329,8 +3329,11 @@ export class SceneManager implements ISceneManager {
       if (!t.active) continue;
       // Routine ACK / FCP credit-return packets are hidden by default to avoid green confetti noise
       if (!ui.layerVisibility.feedbackPackets && (t.kind === 'ack' || t.kind === 'fcp')) continue;
-      // Solo mode renders only tokens belonging to the focused flow group
-      if (ui.soloFlowId && t.flowId !== ui.soloFlowId) continue;
+      // Solo mode: flow-owned tokens pass; generic FCP/ACK feedback only pass on the solo route's links
+      if (ui.soloFlowId && t.flowId !== ui.soloFlowId) {
+        const isRouteFeedback = (t.kind === 'ack' || t.kind === 'fcp') && this.soloFlowLinks.has(t.linkId);
+        if (!isRouteFeedback) continue;
+      }
 
       this.computeTokenWorldPos(t, _v1, _tan);
       if (_tan.lengthSq() < 1e-8) _tan.set(0, 0, 1);

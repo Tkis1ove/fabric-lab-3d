@@ -1639,6 +1639,77 @@ export class GameController implements IGameController {
     this.emit();
   };
 
+  private buildSoloFlowPath(): UiSnapshot['soloFlowPath'] {
+    const soloId = this.soloFlowId;
+    if (!soloId) return null;
+    const fv = this.engine.getRenderState().flowVisuals?.find((f) => f.id === soloId);
+    const summary = this.engine.getFlows().find((f) => f.id === soloId);
+    if (!fv || !summary || summary.status !== 'active') return null;
+
+    const linkById = new Map(this.topology.links.map((l) => [l.id, l]));
+    const devById = new Map(this.topology.devices.map((d) => [d.id, d]));
+
+    const nodeIds: string[] = [];
+    const linksTraversed: { linkId: string; ab: boolean }[] = [];
+    let cur = fv.srcId;
+    if (devById.has(cur)) nodeIds.push(cur);
+
+    for (const lid of fv.pathLinkIds) {
+      const l = linkById.get(lid);
+      if (!l) continue;
+      let nextId: string;
+      if (l.a === cur) nextId = l.b;
+      else if (l.b === cur) nextId = l.a;
+      else nextId = devById.has(l.b) ? l.b : l.a; // robust fallback for non-contiguous hops
+      if (devById.has(nextId)) {
+        linksTraversed.push({ linkId: lid, ab: nextId === l.b });
+        nodeIds.push(nextId);
+        cur = nextId;
+      }
+    }
+
+    let pausedCount = 0, congestedCount = 0, downCount = 0;
+    const nodes = nodeIds.map((id, i) => {
+      const d = devById.get(id)!;
+      const edge = linksTraversed[i] && i < nodeIds.length - 1 ? linksTraversed[i] : null;
+      let linkToNext: NonNullable<UiSnapshot['soloFlowPath']>['nodes'][number]['linkToNext'] = null;
+      if (edge) {
+        const l = linkById.get(edge.linkId)!;
+        const lm = this.engine.getLinkMetric(l.id);
+        const util = edge.ab ? lm.abUtil : lm.baUtil;
+        const queueMb = edge.ab ? lm.abQueueMb : lm.baQueueMb;
+        const paused = edge.ab ? lm.abPaused : lm.baPaused;
+        const utilPct = Math.round(util * 100);
+        if (l.status !== 'up') downCount++;
+        if (paused) pausedCount++;
+        if (util >= 0.85 || queueMb > 8) congestedCount++;
+        linkToNext = {
+          linkId: l.id,
+          medium: l.medium,
+          speedGbps: l.speedGbps * (l.health ?? 1),
+          utilPct,
+          queueMb,
+          paused,
+          status: l.status,
+        };
+      }
+      return { deviceId: id, label: d.label, kind: d.kind, enabled: d.enabled, linkToNext };
+    });
+
+    return {
+      flowId: summary.id,
+      label: summary.label,
+      srcLabel: summary.srcLabel,
+      dstLabel: summary.dstLabel,
+      color: summary.color,
+      rateGbps: summary.rateGbps,
+      nodes,
+      pausedCount,
+      congestedCount,
+      downCount,
+    };
+  }
+
   toggleSoloFlow = (flowId: string | null): void => {
     if (!flowId || this.soloFlowId === flowId) {
       this.soloFlowId = null;
@@ -2113,6 +2184,7 @@ export class GameController implements IGameController {
       selection: { ...this.selection },
       explode: { ...this.explodeState },
       soloFlowId: this.soloFlowId,
+      soloFlowPath: this.soloFlowId ? this.buildSoloFlowPath() : null,
       deviceDetail: this.selection.deviceId ? this.buildDeviceDetail(this.selection.deviceId) : null,
       linkDetail: this.selection.linkId ? this.buildLinkDetail(this.selection.linkId) : null,
       packetDetail,

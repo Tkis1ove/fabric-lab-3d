@@ -1,0 +1,86 @@
+# Fabric Lab 3D · 互联深潜
+
+[![CI](https://github.com/Tkis1ove/fabric-lab-3d/actions/workflows/ci.yml/badge.svg)](https://github.com/Tkis1ove/fabric-lab-3d/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](./LICENSE)
+
+面向 AI Infra / 算子与框架工程师的 **3D 交互式网络拓扑与通信协议实验室**。把 PCIe、NVLink/NVSwitch、RDMA Verbs、InfiniBand、RoCEv2（PFC/ECN/DCQCN）、GPUDirect RDMA、NCCL 集合通信、PXN、NVLS/SHARP 以及 UEC 1.1 / UALink 等前沿标准，做成能拆解硬件、能连线、能发包、能注入故障、能抓包解剖的立体沙盒。
+
+适合熟悉算子 / 训练框架、但对网络硬件与协议缺少实机触感的工程师：在这里你可以把抽象的 QP、LID/GID、PFC 反压、Rail 分组、NCCL 通道变成眼前看得见的数据流。
+
+| 标题页 · 实时数据中心全景 | RDMA Verbs 建连与报文字节解剖 |
+| :---: | :---: |
+| ![标题页全景](./docs/screenshots/01-title.png) | ![RDMA Verbs 报文解剖](./docs/screenshots/03-verbs-packet.png) |
+| **RoCEv2 PFC / DCQCN 拥塞风暴** | **单机 HGX 与 NVLS 集合通信** |
+| ![PFC 拥塞与 DCQCN](./docs/screenshots/04-m4-congestion.png) | ![HGX NVLS 集合通信](./docs/screenshots/02-hgx-nvlink.png) |
+
+> 完整 13 章背景调研与规范出处见：[AI-Infra 网络与互联调研报告](./docs/AI-Infra-网络与互联调研报告.md)。
+
+## 游戏目标与玩法
+
+- **8 个递进任务关卡**：从单机 PCIe P2P 门禁、GPUDirect RDMA 路径、RDMA QP 建连与 RNR/权限错误，到 PFC/DCQCN 拥塞、ECMP 哈希碰撞、Fail-slow 慢链路诊断、在网计算（NVLS/SHARP），最后到预算约束下 DIY 32 GPU 骨干网络。
+- **自由拓扑沙盒**：添加/拖拽/连接 GPU、CPU/RC、PCIe Switch、NVSwitch、HCA/NIC、IB/以太网 Leaf/Spine、存储、Subnet Manager；一键生成 Clos、Rail-Clos、Rail-only、三层 Fat-tree、Dragonfly、Torus、背靠背拓扑；支持撤销/重做、本地多存档、JSON 导入导出。
+- **RDMA Verbs 实验台**：真实模拟 `PD/MR/QP/CQ`、权限多重闸门、`RESET→INIT→RTR→RTS`、OOB / RDMA-CM 名片交换、WQE/DBR/UAR Doorbell、Inline、纯 Write 不消耗接收 WQE、Write+Imm 的 `imm_data`、RNR/超时/访问权限重试、QP `ERR` 冲刷与恢复、手动/自动/事件 CQ 与 CQ Overrun。
+- **报文解剖器**：查看正在飞行的数据块（支持镜头跟随）或在手动组包台拼装 IB / RoCEv1 / RoCEv2 / CNP / PFC / PCIe TLP / UET 报文，按字节比例显示每一层头与字段。
+
+## 如何运行
+
+环境要求：Node.js 20.19+ 或 22.12+（推荐 Node 22）、支持 WebGL2 的现代浏览器。
+
+```bash
+git clone https://github.com/Tkis1ove/fabric-lab-3d.git
+cd fabric-lab-3d
+npm ci               # 按 package-lock.json 精确安装依赖
+npm run dev          # 开发服务器（默认 Vite 端口 3000；可 npm run dev -- --port 7100 指定端口）
+npm run build        # 类型检查 + 生产构建到 dist/
+npm run preview      # 预览构建产物
+```
+
+自检与测试：
+
+```bash
+npm test                    # 36 项协议与八关基线/参考解/反取巧可解性单元测试（纯 Node，无需浏览器）
+npm run verify              # 三态冒烟、画布非黑、W/D 方向断言、零控制台报错（需先 npm run build）
+npm run verify:full         # 全流程浏览器 E2E：36 项真实 UI/六态/任务/Verbs/终端/DIY/百科/缩放断言与多状态截图
+```
+
+> 浏览器自检脚本会自动查找本机 Playwright 缓存的 Chromium 或系统 Chrome / Edge（也可先执行 `npx playwright install chromium` 安装自带 Chromium）。所有游戏模型与音效均由代码程序化生成，开箱即玩，无需外部素材下载。
+
+## 控制与快捷键
+
+鼠标：
+- **左键拖动空白**：旋转镜头（Orbit）；**右键拖动**：平移镜头；**滚轮**：缩放。
+- **单击 GPU/CPU/交换机/链路**：右侧检查器查看详情与故障注入。
+- **单击飞行数据块**：自动切到右侧「协议栈」报文解剖，并可开启镜头跟随（Chase Cam）。
+- 「搭建 → 连线」模式下依次点击设备 A 与设备 B；「移动」模式下按住设备拖动落位；「删除」模式点击即删（可 Ctrl+Z 撤销）。
+
+键盘（输入框聚焦时不会抢占输入）：
+- `Space`：标题屏进入任务；游戏中暂停/继续数据流仿真（镜头仍可动）。
+- `Esc`：优先取消连线/退出编辑模式；否则打开/关闭暂停菜单。
+- `W / A / S / D`（或方向键）：平移镜头；`Shift` 加速；`Q / E`：环绕旋转；`F`：聚焦选中对象或全景。
+- `U`：运行 Subnet Manager（IB 拓扑扫描、分配 LID、下发 LFT）。
+- `` ` ``（反引号）：开关仿真 CLI 终端。
+- `?`（Shift + `/`）：打开百科手册；`1 / 2 / 3`：切换观察 / 连线 / 移动编辑模式；`Ctrl+Z / Ctrl+Y`：撤销 / 重做。
+
+## 主要系统与关键技术
+
+- **双层渲染解耦**：Three.js WebGL（ACES Tone Mapping、PMREM 环境反射、InstancedMesh 池化数据块/特效/队列柱、合并顶点色硬件几何、CanvasTexture 速度档流光材质池）独立于 React 渲染循环；React HUD 通过 `useSyncExternalStore` 以约 5Hz 快照更新，离散操作立即刷新。
+- **协议与队列仿真**：固定时间步推进的全双工双向通道、按优先级队列调度、IB 链路信用与 FCP 绝对额度概念、RoCE PFC XOFF/XON 反压与 ECN RED 标记、CNP/DCQCN 速率闭环、IB CCA FECN/BECN/CCTI 节流、PSN/重传与乱序 GBN 惩罚、NCCL Ring/Tree/NVLS/NVLSTree/SHARP/AlltoAll 依赖汇合与 `algbw/busbw/wireGB/s` 多口径指标。
+- **Verbs 分阶段状态机**：控制面慢路径与数据面快路径分离展示，精确覆盖 verbs 操作语义矩阵与错误码因果。
+- **CLI 终端**：仿真 `nvidia-smi topo -m`、`-p2p`、`lspci -tv/-vvv`、`ibstat`、`ibv_devinfo`、GID 表、`opensm`、`ibdiagnet`、`show pfc/ecn`、`ib_write_bw`、`nccl env`、`nccl-tests` 及 `set ...` 实时调参。
+- **持久化**：进度、星级、画质和拓扑存档保存在当前浏览器 `localStorage`（不跨设备同步，清理浏览器数据会丢失）。
+
+## 已验证的测试与性能基线
+
+- **协议与关卡单元测试**：`tests/protocol.spec.ts`（拓扑不变量、带宽精确公式、IB/RoCEv1/v2/CNP/PFC 字节布局、纯 Write 不耗 RQ、RNR 重试耗尽进 ERR 再恢复、错 rkey 访问权限错误）+ `tests/missions.spec.ts`（8 关全部“初始基线无法过关、参考解可拿星通关”，外加“关 PFC 取巧”和“无重排盲目喷洒”反取巧断言、状态机、DIY 撤销重做/存档/导入导出、CLI 与百科全部快捷命令）。共 **36/36 通过**。
+- **浏览器验证路径**：Playwright + Chromium，在真实 GPU **Intel Arc B390（ANGLE D3D11）** 上验证；官方 `verify-game.mjs` 与全流程 `verify-full.mjs` 均为 **0 控制台错误、0 未捕获异常、0 HTTP 404/5xx**。
+- **代表性性能**：标题实时场景约 37 draw calls / 5.3 万三角形；NVL72 72 卡全景约 28 draw calls / 18.3 万三角形；繁忙 Rail 集群 Ring 压测在 Intel Arc B390 上约 **144 FPS**、~33 draw calls / 5 万三角形；8 节点 64 卡集合通信下仿真内核单 tick CPU 均耗约 **1.2 ms**。同时支持 Low / Medium / High 画质降级。
+
+## 建模边界与诚实说明
+
+本游戏是**因果机理教学沙盒**，不是替代 ns-3 / HTSim / ASTRA-sim 的逐包高精度工业仿真器：
+- 链路速率使用真实物理量级（如 400 Gb/s = 50 GB/s/向、H100 NVLink4 单向 450 GB/s/向），可视数据块为聚合载荷块（代表多个 MTU 包）以便肉眼观察排队与流控；真实的协议包数、PCIe MPS 切片数与头部字节在报文解剖和事件中按精确字节公式计算展示。
+- 传播与毫秒级超时动画做了视觉放慢/压缩以便观察，阈值与参数旁均注明模型尺度；实时吞吐、利用率与队列指标由当前仿真模型计算。
+
+## License
+
+代码与原创文档采用 [MIT License](./LICENSE) 开源；第三方许可与商标说明见 [CREDITS.md](./CREDITS.md)；深度调研报告见 [AI-Infra-网络与互联调研报告](./docs/AI-Infra-网络与互联调研报告.md)。欢迎提交 Issue 与 PR 一起完善新的拓扑场景与协议实验！

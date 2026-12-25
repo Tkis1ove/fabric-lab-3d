@@ -1,0 +1,313 @@
+const LABEL_CAP = 48;
+
+const LABEL_BASE_STYLE = [
+  'position:absolute',
+  'left:0',
+  'top:0',
+  'display:none',
+  'align-items:center',
+  'padding:2px 7px',
+  'border-radius:6px',
+  'background:rgba(8,15,26,.82)',
+  'border:1px solid rgba(56,189,248,.45)',
+  'box-shadow:0 2px 10px rgba(0,0,0,.35)',
+  'color:#e2f1ff',
+  'font:10.5px/1.35 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace',
+  'white-space:nowrap',
+  'pointer-events:none',
+  'will-change:transform',
+].join(';');
+
+interface LabelSlot {
+  el: HTMLDivElement;
+  dot: HTMLSpanElement;
+  text: HTMLSpanElement;
+  badge: HTMLSpanElement;
+  pauseIcon: HTMLSpanElement;
+  badgeText: HTMLSpanElement;
+  barWrap: HTMLDivElement;
+  barFill: HTMLDivElement;
+  visible: boolean;
+  lastText: string;
+  lastBadge: string;
+  lastBorder: string;
+  lastDot: string;
+  lastBadgeColor: string;
+  lastBarW: string;
+  lastBarColor: string;
+  lastBarVisible: boolean;
+  lastTransform: string;
+}
+
+/**
+ * Fixed-size DOM label pool (max 48 elements, never created/removed per frame).
+ * Screen projection writes transform: translate3d(...) and mutates text/styles only on change.
+ */
+export class LabelOverlay {
+  readonly container: HTMLDivElement;
+  private readonly slots: LabelSlot[] = [];
+  private readonly parent: HTMLElement;
+
+  constructor(parent: HTMLElement, canvas: HTMLCanvasElement) {
+    this.parent = parent;
+    this.container = document.createElement('div');
+    this.container.className = 'fabric-scene-labels';
+    this.container.style.cssText =
+      'position:absolute;inset:0;pointer-events:none;overflow:hidden;z-index:auto;';
+    if (canvas.parentElement === parent && canvas.nextSibling) {
+      parent.insertBefore(this.container, canvas.nextSibling);
+    } else {
+      parent.appendChild(this.container);
+    }
+
+    for (let i = 0; i < LABEL_CAP; i++) {
+      const el = document.createElement('div');
+      el.style.cssText = LABEL_BASE_STYLE;
+
+      const dot = document.createElement('span');
+      dot.style.cssText = 'display:inline-block;width:6px;height:6px;border-radius:50%;margin-right:6px;background:#38bdf8;flex:none;';
+
+      const text = document.createElement('span');
+      text.style.cssText = 'display:inline-block;';
+
+      const badge = document.createElement('span');
+      badge.style.cssText = 'display:none;margin-left:6px;padding:0 4px;border-radius:3px;background:rgba(251,77,109,.2);font-weight:700;font-size:10px;line-height:1.4;align-items:center;';
+      const pauseIcon = document.createElement('span');
+      pauseIcon.style.cssText = 'display:none;margin-right:3px;width:6px;height:8px;border-left:2px solid currentColor;border-right:2px solid currentColor;box-sizing:border-box;';
+      const badgeText = document.createElement('span');
+      badge.appendChild(pauseIcon);
+      badge.appendChild(badgeText);
+
+      const barWrap = document.createElement('div');
+      barWrap.style.cssText = 'display:none;margin-left:6px;width:28px;height:4px;border-radius:2px;background:rgba(148,163,184,.22);overflow:hidden;flex:none;';
+      const barFill = document.createElement('div');
+      barFill.style.cssText = 'width:0%;height:100%;background:#22d3ee;';
+      barWrap.appendChild(barFill);
+
+      el.appendChild(dot);
+      el.appendChild(text);
+      el.appendChild(badge);
+      el.appendChild(barWrap);
+      this.container.appendChild(el);
+
+      this.slots.push({
+        el,
+        dot,
+        text,
+        badge,
+        pauseIcon,
+        badgeText,
+        barWrap,
+        barFill,
+        visible: false,
+        lastText: '',
+        lastBadge: '',
+        lastBorder: '',
+        lastDot: '',
+        lastBadgeColor: '',
+        lastBarW: '',
+        lastBarColor: '',
+        lastBarVisible: false,
+        lastTransform: '',
+      });
+    }
+  }
+
+  beginFrame(): void {
+    // No-op hook for symmetry with caller loop.
+  }
+
+  setSlot(
+    index: number,
+    x: number,
+    y: number,
+    text: string,
+    borderColor: string,
+    dotColor: string,
+    badge: string,
+    badgeColor: string,
+    barPct: number, // -1 = hide bar, 0..1 value
+    barColor: string,
+  ): void {
+    if (index < 0 || index >= LABEL_CAP) return;
+    const s = this.slots[index];
+    if (!s.visible) {
+      s.el.style.display = 'flex';
+      s.visible = true;
+    }
+    // Quantize to half-pixel to avoid redundant style writes
+    const qx = Math.round(x * 2) / 2;
+    const qy = Math.round(y * 2) / 2;
+    const tf = `translate3d(${qx}px,${qy - 8}px,0) translate(-50%,-100%)`;
+    if (s.lastTransform !== tf) {
+      s.el.style.transform = tf;
+      s.lastTransform = tf;
+    }
+    if (s.lastText !== text) {
+      s.text.textContent = text;
+      s.lastText = text;
+    }
+    if (s.lastBorder !== borderColor) {
+      s.el.style.borderColor = borderColor;
+      s.lastBorder = borderColor;
+    }
+    if (s.lastDot !== dotColor) {
+      s.dot.style.backgroundColor = dotColor;
+      s.lastDot = dotColor;
+    }
+    if (s.lastBadge !== badge) {
+      s.badge.style.display = badge ? 'inline-flex' : 'none';
+      s.pauseIcon.style.display = badge === 'PFC' ? 'inline-block' : 'none';
+      s.badgeText.textContent = badge;
+      s.lastBadge = badge;
+    }
+    if (badge && s.lastBadgeColor !== badgeColor) {
+      s.badge.style.color = badgeColor;
+      s.badge.style.backgroundColor = badgeColor === '#fb4d6d'
+        ? 'rgba(251,77,109,.32)'
+        : badgeColor === '#ef4444'
+          ? 'rgba(239,68,68,.2)'
+          : 'rgba(251,191,36,.18)';
+      s.lastBadgeColor = badgeColor;
+    }
+    const showBar = barPct >= 0;
+    if (s.lastBarVisible !== showBar) {
+      s.barWrap.style.display = showBar ? 'block' : 'none';
+      s.lastBarVisible = showBar;
+    }
+    if (showBar) {
+      const wStr = `${Math.round(Math.max(0, Math.min(1, barPct)) * 100)}%`;
+      if (s.lastBarW !== wStr) {
+        s.barFill.style.width = wStr;
+        s.lastBarW = wStr;
+      }
+      if (s.lastBarColor !== barColor) {
+        s.barFill.style.backgroundColor = barColor;
+        s.lastBarColor = barColor;
+      }
+    }
+  }
+
+  endFrame(usedCount: number): void {
+    for (let i = usedCount; i < LABEL_CAP; i++) {
+      const s = this.slots[i];
+      if (s.visible) {
+        s.el.style.display = 'none';
+        s.visible = false;
+      }
+    }
+  }
+
+  hideAll(): void {
+    this.endFrame(0);
+  }
+
+  dispose(): void {
+    if (this.container.parentElement === this.parent) {
+      this.parent.removeChild(this.container);
+    } else if (this.container.parentElement) {
+      this.container.parentElement.removeChild(this.container);
+    }
+  }
+}
+
+/**
+ * Hover tooltip DOM element — pointer-events:none, 3 concise info lines (+ optional 4th).
+ */
+export class TooltipOverlay {
+  private readonly el: HTMLDivElement;
+  private readonly lines: HTMLDivElement[] = [];
+  private readonly lastText = ['', '', '', ''];
+  private readonly lastColor = ['', '', '', ''];
+  private readonly parent: HTMLElement;
+  private visible = false;
+
+  constructor(parent: HTMLElement, canvas: HTMLCanvasElement) {
+    this.parent = parent;
+    this.el = document.createElement('div');
+    this.el.className = 'fabric-scene-tooltip';
+    this.el.style.cssText = [
+      'position:absolute',
+      'left:0',
+      'top:0',
+      'display:none',
+      'pointer-events:none',
+      'padding:7px 10px',
+      'border-radius:8px',
+      'background:rgba(7,13,24,.93)',
+      'border:1px solid rgba(56,189,248,.4)',
+      'box-shadow:0 6px 24px rgba(0,0,0,.45)',
+      'font:11px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace',
+      'color:#e2e8f0',
+      'max-width:340px',
+      'z-index:auto',
+      'will-change:transform',
+    ].join(';');
+    for (let i = 0; i < 4; i++) {
+      const line = document.createElement('div');
+      line.style.cssText = 'white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:none;';
+      this.el.appendChild(line);
+      this.lines.push(line);
+    }
+    if (canvas.parentElement === parent && canvas.nextSibling) {
+      parent.insertBefore(this.el, canvas.nextSibling);
+    } else {
+      parent.appendChild(this.el);
+    }
+  }
+
+  show(
+    clientX: number,
+    clientY: number,
+    l1: string,
+    l2: string,
+    l3: string,
+    accent: string,
+    l3Color = '#93c5fd',
+  ): void {
+    const vals = [l1, l2, l3];
+    const cols = ['#f1f5f9', '#cbd5e1', l3Color];
+    for (let i = 0; i < 3; i++) {
+      const line = this.lines[i];
+      if (this.lastText[i] !== vals[i]) {
+        line.textContent = vals[i];
+        this.lastText[i] = vals[i];
+      }
+      if (this.lastColor[i] !== cols[i]) {
+        line.style.color = cols[i];
+        this.lastColor[i] = cols[i];
+      }
+      if (vals[i] && line.style.display !== 'block') line.style.display = 'block';
+    }
+    if (this.lines[3].style.display !== 'none') this.lines[3].style.display = 'none';
+    const bColor = accent;
+    this.el.style.borderColor = bColor;
+
+    // Convert client coords into parent-relative coords
+    const rect = this.parent.getBoundingClientRect();
+    let x = clientX - rect.left + 16;
+    let y = clientY - rect.top + 14;
+    const pw = rect.width || window.innerWidth;
+    const ph = rect.height || window.innerHeight;
+    x = Math.max(4, Math.min(x, pw - 330));
+    y = Math.max(4, Math.min(y, ph - 76));
+
+    this.el.style.transform = `translate3d(${Math.round(x)}px,${Math.round(y)}px,0)`;
+    if (!this.visible) {
+      this.el.style.display = 'block';
+      this.visible = true;
+    }
+  }
+
+  hide(): void {
+    if (this.visible) {
+      this.el.style.display = 'none';
+      this.visible = false;
+    }
+  }
+
+  dispose(): void {
+    if (this.el.parentElement) this.el.parentElement.removeChild(this.el);
+    void this.parent;
+  }
+}

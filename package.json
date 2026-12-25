@@ -1,0 +1,56 @@
+{
+  "name": "fabric-lab-3d",
+  "version": "1.0.0",
+  "private": false,
+  "description": "3D 交互式 AI Infra 网络与协议学习沙盒：PCIe、NVLink/NVSwitch、RDMA、InfiniBand、RoCEv2、NCCL、UEC 与 UALink",
+  "license": "MIT",
+  "author": "Tkis1ove",
+  "keywords": [
+    "ai-infra",
+    "rdma",
+    "roce",
+    "infiniband",
+    "nvlink",
+    "pcie",
+    "nccl",
+    "threejs"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Tkis1ove/fabric-lab-3d.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Tkis1ove/fabric-lab-3d/issues"
+  },
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -b && vite build",
+    "check": "tsc -b",
+    "preview": "vite preview",
+    "test": "vitest run tests/protocol.spec.ts tests/missions.spec.ts",
+    "verify": "node scripts/verify-game.mjs",
+    "verify:full": "node scripts/verify-full.mjs"
+  },
+  "dependencies": {
+    "@dimforge/rapier3d-compat": "^0.17.3",
+    "lucide-react": "^0.562.0",
+    "phaser": "^3.90.0",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
+    "react-router": "^7.6.1",
+    "three": "^0.180.0"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.56.1",
+    "@types/node": "^24.10.1",
+    "@types/react": "^19.2.2",
+    "@types/react-dom": "^19.2.2",
+    "@types/three": "^0.180.0",
+    "@vitejs/plugin-react": "^5.1.0",
+    "playwright": "^1.56.1",
+    "typescript": "^5.9.3",
+    "vite": "^7.2.2",
+    "vitest": "^3.2.4"
+  }
+}

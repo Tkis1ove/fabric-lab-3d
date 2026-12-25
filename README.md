@@ -1,7 +1,10 @@
 # Fabric Lab 3D · 互联深潜
 
+[![在线试玩](https://img.shields.io/badge/🎮_在线试玩-GitHub_Pages-38f2d0)](https://tkis1ove.github.io/fabric-lab-3d/)
 [![CI](https://github.com/Tkis1ove/fabric-lab-3d/actions/workflows/ci.yml/badge.svg)](https://github.com/Tkis1ove/fabric-lab-3d/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](./LICENSE)
+
+> 🎮 **免安装在线试玩（GitHub Pages）**：<https://tkis1ove.github.io/fabric-lab-3d/> （每次更新 `gh-pages` 分支即可发布新版本）
 
 面向 AI Infra / 算子与框架工程师的 **3D 交互式网络拓扑与通信协议实验室**。把 PCIe、NVLink/NVSwitch、RDMA Verbs、InfiniBand、RoCEv2（PFC/ECN/DCQCN）、GPUDirect RDMA、NCCL 集合通信、PXN、NVLS/SHARP 以及 UEC 1.1 / UALink 等前沿标准，做成能拆解硬件、能连线、能发包、能注入故障、能抓包解剖的立体沙盒。
 

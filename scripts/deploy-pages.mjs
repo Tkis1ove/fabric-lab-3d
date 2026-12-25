@@ -14,7 +14,7 @@
  *   npm run deploy:pages -- --no-build  # 跳过构建，直接发布现有 dist/
  */
 import { execSync, spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -36,6 +36,21 @@ function git(args, cwd = ROOT) {
 function gitOptional(args, cwd = ROOT) {
   const r = spawnSync('git', args, { cwd, encoding: 'utf8' });
   return r.status === 0 ? (r.stdout || '').trim() : '';
+}
+
+function forceRemoveDir(dir) {
+  if (!existsSync(dir)) return;
+  // Windows 下 .git/objects 文件默认只读，直接 rmSync 会报 EPERM，需先递归加写权限
+  const makeWritable = (p) => {
+    try { chmodSync(p, 0o777); } catch { /* ignore */ }
+    try {
+      if (statSync(p).isDirectory()) {
+        for (const entry of readdirSync(p)) makeWritable(join(p, entry));
+      }
+    } catch { /* ignore */ }
+  };
+  makeWritable(dir);
+  rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 }
 
 function derivePagesUrl(remoteUrl) {
@@ -78,6 +93,7 @@ if (!existsSync(join(DIST, 'index.html'))) {
 // 2) 在系统临时目录生成干净的 gh-pages 提交（不碰当前工作树）
 const sourceSha = gitOptional(['rev-parse', '--short', 'HEAD']) || 'unknown';
 const tmpDir = mkdtempSync(join(tmpdir(), 'fabric-lab-gh-pages-'));
+let pushed = false;
 console.log('② 正在临时目录打包静态文件...');
 try {
   for (const name of readdirSync(DIST)) {
@@ -97,12 +113,18 @@ try {
   // 3) 推送（严格限定只更新远端 gh-pages 分支）
   console.log(`③ 正在推送到 origin 的 ${TARGET_BRANCH} 分支...`);
   git(['push', '--force', remoteUrl, `refs/heads/${TARGET_BRANCH}:refs/heads/${TARGET_BRANCH}`], tmpDir);
+  pushed = true;
 } finally {
-  rmSync(tmpDir, { recursive: true, force: true });
+  try {
+    forceRemoveDir(tmpDir);
+  } catch (err) {
+    console.warn(`提示：临时目录清理未完成（不影响已完成的发布），可稍后手动删除：${tmpDir}\n${err?.message || err}`);
+    if (!pushed) throw err;
+  }
 }
 
 const pagesUrl = derivePagesUrl(remoteUrl);
-console.log('④ 发布推送完成！临时目录已清理，当前工作分支未受影响。');
+console.log('④ 发布推送完成！当前工作分支未受影响。');
 if (pagesUrl) {
   console.log(`   在线地址：${pagesUrl}`);
   console.log('   GitHub Pages 通常需要约 30 秒完成静态发布，稍后刷新即可看到新版本。');

@@ -3,8 +3,10 @@ import {
   Activity,
   ArrowLeftRight,
   Columns2,
+  Focus,
   GitCompare,
   Network,
+  Palette,
   Play,
   Radio,
   Send,
@@ -194,16 +196,51 @@ export default function TrafficPanel() {
             title="切换带宽显示单位：GB/s（字节）与 Gb/s（比特，1 Byte = 8 bits）"
           >{bandwidthUnit} ⇄</button>
         </div>
+        <div className="fl-flow-color-mode">
+          {snapshot.heatmapMode !== 'flow' ? (
+            <button
+              type="button"
+              className="fl-btn fl-btn--tiny fl-btn--secondary fl-btn--block"
+              onClick={() => controller.setHeatmapMode('flow')}
+              title="切换为按流着色：不同点对点流用不同颜色，而非按链路利用率热力染色"
+            >
+              <Palette size={11} /> 开启「按流着色」（当前为热力指标染色，流颜色易混）
+            </button>
+          ) : (
+            <div className="fl-flow-color-note">
+              光带与飞行数据块同色 = 同一条流 · 不同流向/流各占平行车道 · 未命中的背景链路自动调暗
+            </div>
+          )}
+          {snapshot.soloFlowId && (
+            <div className="fl-solo-banner">
+              <span>单流聚焦中：其他流已隐藏</span>
+              <button type="button" onClick={() => controller.toggleSoloFlow(null)}>恢复全部流</button>
+            </div>
+          )}
+        </div>
         {shownFlows.length === 0 ? (
           <div className="fl-empty-inline">当前没有活跃流。点击上方压测按钮或运行集合通信开始观察。</div>
         ) : (
           <div className="fl-flow-list">
             {shownFlows.map((f) => (
-              <div key={f.id} className="fl-flow-row" title={`路径：${f.pathLabels.join(' → ') || '尚未解析'}\n完成量：${formatNum(f.bytesDoneMb, 1)} MB\n状态：${f.statusText}`}>
+              <div
+                key={f.id}
+                className={`fl-flow-row ${snapshot.soloFlowId === f.id ? 'is-solo' : ''}`}
+                style={snapshot.soloFlowId === f.id ? { borderColor: f.color, boxShadow: `inset 3px 0 0 ${f.color}` } : undefined}
+                title={`路径：${f.pathLabels.join(' → ') || '尚未解析'}\n完成量：${formatNum(f.bytesDoneMb, 1)} MB\n状态：${f.statusText}\n提示：点击准星图标可只看这一条流`}
+              >
                 <div className="fl-flow-row__top">
-                  <span className="fl-flow-color" style={{ background: f.color }} />
+                  <span className="fl-flow-color" style={{ background: f.color }} title={`这条流在 3D 中的颜色：${f.color}`} />
                   <strong>{f.label}</strong>
                   <span className="fl-flow-rate">{formatGbps(f.rateGbps, bandwidthUnit)}</span>
+                  <button
+                    type="button"
+                    className={`fl-icon-btn fl-icon-btn--xs ${snapshot.soloFlowId === f.id ? 'is-active' : ''}`}
+                    onClick={() => controller.toggleSoloFlow(f.id)}
+                    title={snapshot.soloFlowId === f.id ? '退出单流聚焦（恢复显示全部流）' : '单流聚焦：只显示这条流的路径与飞行数据，隐藏其他流干扰'}
+                    aria-label={`单流聚焦 ${f.label}`}
+                    aria-pressed={snapshot.soloFlowId === f.id}
+                  ><Focus size={11} /></button>
                   <button type="button" className="fl-icon-btn fl-icon-btn--xs" onClick={() => controller.stopFlow(f.id)} title="停止这条流" aria-label={`停止流 ${f.label}`}><Square size={10} fill="currentColor" /></button>
                 </div>
                 <div className="fl-flow-row__sub">

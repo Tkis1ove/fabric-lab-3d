@@ -29,7 +29,7 @@
     "build": "tsc -b && vite build",
     "check": "tsc -b",
     "preview": "vite preview",
-    "test": "vitest run tests/protocol.spec.ts tests/missions.spec.ts tests/encyclopedia.spec.ts tests/exploded.spec.ts",
+    "test": "vitest run tests/protocol.spec.ts tests/missions.spec.ts tests/encyclopedia.spec.ts tests/exploded.spec.ts tests/flow-colors.spec.ts",
     "verify": "node scripts/verify-game.mjs",
     "verify:full": "node scripts/verify-full.mjs",
     "deploy:pages": "node scripts/deploy-pages.mjs"

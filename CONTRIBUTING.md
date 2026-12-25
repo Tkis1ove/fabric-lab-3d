@@ -177,7 +177,14 @@ buildPacketHeader(input: PacketHeaderInput): HeaderExplanation
 2. **部件知识库**：新增层时在 `explodedParts.ts` 的 `SPECS`（或 `IB_SWITCH_OVERRIDES` / `ETH_SWITCH_OVERRIDES`）补齐 `name`/`summary`/`detail`/`tip`/`sectionId`/`keyword`/`accent`。`keyword` 必须真实出现在 `sectionId` 对应百科章节的**正文段落或列表项**里（`detail` 和 `tip` 支持 `**加粗**` 与 `` `代码` `` 内联格式），`tests/exploded.spec.ts` 会逐条校验，防止「百科定位」按钮跳过去找不到高亮段落。
 3. **交互状态**：开关状态由 `GameController.explodeState` 管理并通过 `SceneUiState` 每帧传给 `SceneManager` 做平滑插值（合拢动画保持 `deviceId` 直到 `explodeCur` 归零）；切换硬件、切换编辑模式或重载拓扑会自动复位爆炸态。
 
-### F. 新增设备外观或 3D 交互
+### F. 流量颜色与图例约定（按流着色）
+
+- **业务数据流按流分色**：仿真分组 `FlowGroup.color` 是纯展示属性（**严禁在仿真逻辑里读 `.color` 做业务判断**），新流通过 `nextFlowPaletteColor()` 选取当前活跃流中用得最少的调色盘色，保证并发点对点流颜色不同；`SimEngine.getRenderState().flowVisuals` 每约 0.2s（或增删流量强制刷新时）向 3D 层输出活跃流的颜色与有序 `pathLinkIds`。
+- **3D 渲染分工**（`SceneManager.ts`）：`prepareFlowColorMaps` 每帧从 `flowVisuals` 构建流向映射（AB / BA 方向按有序链路序列的相邻共享端点推导）与 `flowId → THREE.Color` 映射；`computeFlowStyle` 在 `heatmapMode === 'flow'`（默认）下给有流的光带着对应流色、空闲链路调暗，而 `updateTokens` 给数据块染所属流的颜色（CE 标记包仍显示醒目橙色作为拥塞告警）。`soloFlowId` 非空时只渲染该流路径和该流数据块。
+- **协议控制反馈色保留**：PFC、FCP 信用、ACK、CNP、SMP 等控制包继续沿用固定协议语义色（青/绿/品红等），不要改成流色——用户需要靠它们一眼识别控制反馈流量。
+- **悬停指示器**：`hoverPool` 使用 48 段细圆环配合按 `footprint.x / footprint.z` 独立缩放的椭圆柔光（设备 accent 色，半透明叠加），**禁止**改回按 `max(footprint)` 画地面纯白大方框（长条形 PCIe 卡会画出超出卡宽数格的假白梁）。
+
+### G. 新增设备外观或 3D 交互
 
 - 设备类别、链路介质定义在 `src/game/model.ts`（`DeviceKind`、`LinkMedium`），前端中文标签与颜色映射在 `src/components/format.ts` 及 `src/game/scene/palette.ts`。
 - 所有三维外观在 `src/game/scene/builders.ts` 中通过 Three.js 几何体与程序化 CanvasTexture 构建，并在 `SceneManager.ts` 接入拾取（raycast）、标签与合并渲染。

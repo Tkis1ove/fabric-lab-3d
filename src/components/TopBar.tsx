@@ -36,7 +36,8 @@ const LAYER_ITEMS: { key: keyof LayerVisibility; label: string; hint: string }[]
 ]
 
 const HEATMAP_ITEMS: { value: HeatmapMode; label: string }[] = [
-  { value: 'none', label: '关闭热力' },
+  { value: 'flow', label: '按流着色' },
+  { value: 'none', label: '介质基础色' },
   { value: 'utilization', label: '链路利用率' },
   { value: 'queue', label: '队列深度' },
   { value: 'pfc', label: 'PFC 暂停' },
@@ -110,6 +111,18 @@ export default function TopBar() {
         <div className={`fl-clock ${snapshot.simPaused ? 'is-paused' : ''}`} title="模拟时钟（simTimeSec 单位为模拟秒，非现实墙钟时间）">
           <i /> <span>{formatSimTime(snapshot.simTimeSec)}</span>
         </div>
+        {snapshot.soloFlowId && (
+          <button
+            type="button"
+            className="fl-solo-pill"
+            onClick={() => controller.toggleSoloFlow(null)}
+            title="当前处于单流聚焦模式：仅显示这一条点对点流的路径与数据流。点击退出并恢复显示全部流。"
+          >
+            <Crosshair size={12} />
+            <span>单流聚焦：{(() => { const sf = snapshot.flows.find((f) => f.id === snapshot.soloFlowId); return sf ? `${sf.srcLabel} → ${sf.dstLabel}` : '当前流'; })()}</span>
+            <b>×</b>
+          </button>
+        )}
         <button type="button" className="fl-icon-btn fl-hide-xs" onClick={controller.stopAllTraffic} title="停止所有流量（保留拓扑与策略配置）">
           <Square size={13} /> <span className="fl-btn-text-sm">停止流量</span>
         </button>

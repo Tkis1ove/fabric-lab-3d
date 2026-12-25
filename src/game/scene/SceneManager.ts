@@ -347,6 +347,14 @@ export class SceneManager implements ISceneManager {
 
   /* ===================== Exploded view (layered assembly) state ===================== */
   private explodeGeomCache = new Map<string, ExplodedVariantGeom>();
+
+  /* ===================== Per-flow coloring & solo focus caches ===================== */
+  private flowDirAB = new Map<string, string>();
+  private flowDirBA = new Map<string, string>();
+  private soloFlowLinks = new Set<string>();
+  private soloFlowHex: string | null = null;
+  private flowColTmpMap = new Map<string, THREE.Color>();
+  private flowLaneShiftMap = new Map<string, number>();
   private explodeRoot!: THREE.Group;
   private explodeGuidesGeo!: THREE.BufferGeometry;
   private explodeGuides!: THREE.LineSegments;
@@ -406,6 +414,7 @@ export class SceneManager implements ISceneManager {
   private burstPool: InstPool;
   private selectRingPool: InstPool;
   private hoverPool: InstPool;
+  private hoverReticleMat!: THREE.MeshBasicMaterial;
   private torusPool: InstPool;
   private beaconPool: InstPool;
   private queuePool: InstPool;
@@ -721,9 +730,9 @@ export class SceneManager implements ISceneManager {
     // Pool geometries (constructed once, disposed in dispose())
     this.ringGeo = new THREE.RingGeometry(0.965, 1.0, 44);
     this.ringGeo.rotateX(-Math.PI / 2);
-    this.hoverGeo = new THREE.RingGeometry(0.86, 1.0, 4);
+    // Smooth thin circular ring (rendered with per-axis scale as an oval hugging the device footprint)
+    this.hoverGeo = new THREE.RingGeometry(0.93, 1.0, 48);
     this.hoverGeo.rotateX(-Math.PI / 2);
-    this.hoverGeo.rotateY(Math.PI / 4);
     this.torusGeo = new THREE.TorusGeometry(1, 0.025, 6, 32);
     this.beaconGeo = new THREE.OctahedronGeometry(0.26, 0);
     this.queueGeo = new THREE.BoxGeometry(1, 1, 1);
@@ -759,7 +768,9 @@ export class SceneManager implements ISceneManager {
     this.ringFxPool = new InstPool(this.ringGeo, this.additiveMat, RING_FX_CAP, this.fxGroup);
     this.burstPool = new InstPool(this.burstGeo, this.additiveMat, BURST_CAP * BURST_CUBES_MAX, this.fxGroup);
     this.selectRingPool = new InstPool(this.ringGeo, this.additiveMat, SELECT_RING_CAP, this.fxGroup);
-    this.hoverPool = new InstPool(this.hoverGeo, this.glowBasicMat, 8, this.fxGroup);
+    this.hoverReticleMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.52, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false });
+    this.sharedMats.push(this.hoverReticleMat);
+    this.hoverPool = new InstPool(this.hoverGeo, this.hoverReticleMat, 8, this.fxGroup);
     this.torusPool = new InstPool(this.torusGeo, this.glowBasicMat, 512, this.fxGroup);
     this.beaconPool = new InstPool(this.beaconGeo, this.glowBasicMat, BEACON_CAP, this.fxGroup);
     this.queuePool = new InstPool(this.queueGeo, this.queueMat, QUEUE_CAP, this.fxGroup);
@@ -2542,6 +2553,7 @@ export class SceneManager implements ISceneManager {
 
     this.beginPools();
     this.updateDeviceInstances(simState, ui);
+    this.prepareFlowColorMaps(simState, ui);
     this.updateLinkFlows(simState, ui);
     this.updateCableColors(simState, ui);
     this.updateTokens(simState, ui);
@@ -2725,13 +2737,16 @@ export class SceneManager implements ISceneManager {
       }
     }
 
-    // Hover soft white reticle
-    if (this.hoverDeviceId && this.hoverDeviceId !== ui.selectedDeviceId && this.hoverTokenId === null) {
+    // Hover soft device-tinted oval halo (hugs actual footprint X/Z, sits right at board level — never looks like a white cable)
+    if (this.hoverDeviceId && this.hoverDeviceId !== ui.selectedDeviceId && this.hoverTokenId === null && this.hoverDeviceId !== this.explodeVisibleDeviceId) {
       const rt = this.deviceRtMap.get(this.hoverDeviceId);
       if (rt && this.isDeviceShown(rt, ui)) {
-        const r = Math.max(rt.footprint.x, rt.footprint.z) * 0.9;
-        _col.setRGB(0.85, 0.92, 1.0);
-        this.hoverPool.pushSimple(rt.pos.x, 0.16, rt.pos.z, r, _quat, _col);
+        const pulse = 1 + 0.03 * Math.sin(this.visualTime * 6);
+        const rx = Math.max(0.85, rt.footprint.x * 0.64) * pulse;
+        const rz = Math.max(0.85, rt.footprint.z * 0.62) * pulse;
+        _col.copy(cachedColor(rt.accentHex)).lerp(C_WHITE_CYAN, 0.15);
+        _quat.identity();
+        this.hoverPool.pushTRS(rt.pos.x, rt.pos.y - 0.12, rt.pos.z, rx, 1, rz, _quat, _col);
       }
     }
 
@@ -2775,6 +2790,63 @@ export class SceneManager implements ISceneManager {
 
   /* ===================== Links: flow ribbons & cables ===================== */
 
+  private prepareFlowColorMaps(simState: SimRenderState, ui: SceneUiState): void {
+    this.flowDirAB.clear();
+    this.flowDirBA.clear();
+    this.soloFlowLinks.clear();
+    this.soloFlowHex = null;
+    this.flowColTmpMap.clear();
+
+    const fvs = simState.flowVisuals || [];
+    for (const fv of fvs) {
+      this.flowColTmpMap.set(fv.id, cachedColor(fv.color));
+      if (ui.soloFlowId && fv.id === ui.soloFlowId) {
+        this.soloFlowHex = fv.color;
+        for (const lid of fv.pathLinkIds) this.soloFlowLinks.add(lid);
+      }
+      const links = fv.pathLinkIds;
+      for (let i = 0; i < links.length; i++) {
+        const lid = links[i];
+        const lr = this.linkRtMap.get(lid);
+        if (!lr) continue;
+        const la = lr.link.a, lb = lr.link.b;
+        let ab = true, ba = true;
+        if (links.length > 1) {
+          const otherLid = i + 1 < links.length ? links[i + 1] : links[i - 1];
+          const otherLr = this.linkRtMap.get(otherLid);
+          if (otherLr) {
+            const oa = otherLr.link.a, ob = otherLr.link.b;
+            const shared = la === oa || la === ob ? la : (lb === oa || lb === ob ? lb : null);
+            if (shared) {
+              if (i + 1 < links.length) {
+                // Shared node is DOWNSTREAM (after this link): traversing toward `b` means AB
+                ab = shared === lb; ba = shared === la;
+              } else {
+                // Shared node is UPSTREAM (before last link): traversing from `a` means AB
+                ab = shared === la; ba = shared === lb;
+              }
+            }
+          }
+        }
+        if (ab && !this.flowDirAB.has(lid)) this.flowDirAB.set(lid, fv.color);
+        if (ba && !this.flowDirBA.has(lid)) this.flowDirBA.set(lid, fv.color);
+      }
+    }
+  }
+
+  private flowLaneShiftFor(flowId: string): number {
+    if (!flowId) return 0;
+    const cached = this.flowLaneShiftMap.get(flowId);
+    if (cached !== undefined) return cached;
+    let h = 0;
+    for (let i = 0; i < flowId.length; i++) h = (h * 31 + flowId.charCodeAt(i)) | 0;
+    // 5 parallel flow tracks across the link width so concurrent flows never fly inside each other
+    const shift = ((Math.abs(h) % 5) - 2) * 0.13;
+    if (this.flowLaneShiftMap.size > 2048) this.flowLaneShiftMap.clear();
+    this.flowLaneShiftMap.set(flowId, shift);
+    return shift;
+  }
+
   private computeFlowStyle(
     lr: LinkRuntime,
     lm: LinkMetric,
@@ -2793,6 +2865,14 @@ export class SceneManager implements ISceneManager {
     const baseMed = cachedColor(MEDIUM_FLOW_HEX[link.medium]);
 
     switch (mode) {
+      case 'flow': {
+        if (ui.soloFlowId) outCol.copy(cachedColor(this.soloFlowHex || SEM.cyan));
+        else {
+          const hex = (isAB ? this.flowDirAB.get(link.id) : this.flowDirBA.get(link.id)) || this.flowDirAB.get(link.id) || this.flowDirBA.get(link.id);
+          outCol.copy(hex ? cachedColor(hex) : baseMed);
+        }
+        break;
+      }
       case 'none':
         outCol.copy(baseMed);
         break;
@@ -2820,7 +2900,33 @@ export class SceneManager implements ISceneManager {
     let alpha = (0.09 + Math.min(1, u) * 0.88) * idleBreath;
     let speed = (0.7 + Math.min(1.25, u) * 8.5) * FLOW_UV_DENSITY;
 
-    if (mode === 'pfc') {
+    if (mode === 'flow') {
+      if (ui.soloFlowId) {
+        if (this.soloFlowLinks.has(link.id)) {
+          outCol.copy(cachedColor(this.soloFlowHex || SEM.cyan));
+          if (paused) outCol.lerp(C_PFC, 0.45);
+          alpha = 0.95;
+          speed = (2.2 + Math.min(1.25, u) * 6) * FLOW_UV_DENSITY;
+        } else {
+          outCol.copy(baseMed);
+          alpha = 0.025;
+          speed = 0.2 * FLOW_UV_DENSITY;
+        }
+      } else {
+        const hex = (isAB ? this.flowDirAB.get(link.id) : this.flowDirBA.get(link.id)) || this.flowDirAB.get(link.id) || this.flowDirBA.get(link.id);
+        if (hex) {
+          outCol.copy(cachedColor(hex));
+          if (paused) outCol.lerp(C_PFC, 0.45);
+          alpha = 0.8 + Math.min(1, u) * 0.18;
+          speed = (1.4 + Math.min(1.25, u) * 7.5) * FLOW_UV_DENSITY;
+        } else {
+          // Idle links fade into background so active flow paths stand out cleanly
+          outCol.copy(baseMed);
+          alpha = 0.032 * idleBreath;
+          speed = 0.2 * FLOW_UV_DENSITY;
+        }
+      }
+    } else if (mode === 'pfc') {
       if (paused) {
         alpha = 0.96;
         speed *= 0.35;
@@ -2942,6 +3048,9 @@ export class SceneManager implements ISceneManager {
       } else if (this.highlightLinkSet.has(link.id)) {
         _col.lerp(cachedColor(simState.highlightColor || SEM.cyan), 0.3);
       }
+      if (ui.soloFlowId && link.status === 'up' && !this.soloFlowLinks.has(link.id) && link.id !== ui.selectedLinkId) {
+        _col.multiplyScalar(0.4);
+      }
 
       const rq = Math.round(Math.min(1, Math.max(0, _col.r)) * 128);
       const gq = Math.round(Math.min(1, Math.max(0, _col.g)) * 128);
@@ -2975,10 +3084,11 @@ export class SceneManager implements ISceneManager {
       if (forward) this.sampleTable(lr.samplesAB, lr.tangAB, p, outPos, outTan);
       else this.sampleTable(lr.samplesBA, lr.tangBA, p, outPos, outTan);
       if (outTan) {
-        outPos.x += -outTan.z * t.laneOffset * 0.12;
-        outPos.z += outTan.x * t.laneOffset * 0.12;
+        const lat = t.laneOffset * 0.08 + this.flowLaneShiftFor(t.flowId);
+        outPos.x += -outTan.z * lat;
+        outPos.z += outTan.x * lat;
       }
-      outPos.y += 0.09;
+      outPos.y += 0.1;
       return;
     }
     // Fallback straight hop between endpoint devices (e.g. SM broadcast hops without a linkId)
@@ -3011,6 +3121,8 @@ export class SceneManager implements ISceneManager {
       if (used >= budget) break;
       const t = tokens[i];
       if (!t.active) continue;
+      // Solo mode renders only tokens belonging to the focused flow group
+      if (ui.soloFlowId && t.flowId !== ui.soloFlowId) continue;
 
       this.computeTokenWorldPos(t, _v1, _tan);
       if (_tan.lengthSq() < 1e-8) _tan.set(0, 0, 1);
@@ -3023,12 +3135,14 @@ export class SceneManager implements ISceneManager {
       let groupIdx: number;
       const lrForMed = this.linkRtMap.get(t.linkId);
       const internalMed = lrForMed ? (lrForMed.link.medium === 'pcie' || lrForMed.link.medium === 'nvlink' || lrForMed.link.medium === 'smp') : false;
-      let s = internalMed ? 0.52 : 1;
+      let s = internalMed ? 0.62 : 1;
 
       if (isData) {
         pool = this.dataTokens;
         groupIdx = 0;
-        if (k === 'nvlink') _col.copy(C_NVLINK);
+        const fc = this.flowColTmpMap.get(t.flowId);
+        if (fc) _col.copy(fc);
+        else if (k === 'nvlink') _col.copy(C_NVLINK);
         else if (k === 'tlp' || k === 'dma') _col.copy(C_PCIE);
         else {
           const lr = this.linkRtMap.get(t.linkId);

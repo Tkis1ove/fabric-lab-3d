@@ -11,7 +11,7 @@ export type Quality = 'low' | 'medium' | 'high';
 export type GamePhase = 'title' | 'playing' | 'paused' | 'gameover';
 export type AppMode = 'mission' | 'sandbox';
 export type InteractionMode = 'inspect' | 'connect' | 'move' | 'delete';
-export type HeatmapMode = 'utilization' | 'queue' | 'pfc' | 'ecn' | 'credit' | 'none';
+export type HeatmapMode = 'flow' | 'utilization' | 'queue' | 'pfc' | 'ecn' | 'credit' | 'none';
 export type FabricKind = 'ib' | 'rocev2' | 'rocev1' | 'uet';
 export type DeviceKind =
   | 'gpu' | 'cpu' | 'pcieSwitch' | 'nvSwitch' | 'nic' | 'storage'
@@ -420,6 +420,19 @@ export interface LinkMetric {
   throughputGbps: number;
 }
 
+export interface FlowVisualInfo {
+  id: string; // === FlowGroup.id / FlowSummary.id (also RenderToken.flowId for flow-driven data tokens)
+  label: string;
+  srcId: string;
+  dstId: string;
+  srcLabel: string;
+  dstLabel: string;
+  color: string;
+  kind: FlowSummary['kind'];
+  /** Ordered link IDs along source -> destination path (read-only reference; do not mutate). */
+  pathLinkIds: readonly string[];
+}
+
 export interface SimRenderState {
   simTimeSec: number;
   deviceMetrics: Record<string, DeviceMetric>;
@@ -429,6 +442,7 @@ export interface SimRenderState {
   highlightedLinkIds: string[]; // mutable array reused by engine
   highlightedDeviceIds: string[];
   highlightColor: string;
+  flowVisuals: FlowVisualInfo[]; // active flow groups with distinct colors & path link IDs for per-flow 3D rendering
 }
 
 export interface PacketInspection {
@@ -735,6 +749,7 @@ export interface UiSnapshot {
   };
   deviceDetail: DeviceDetail | null;
   explode: ExplodeUiState;
+  soloFlowId: string | null;
   linkDetail: LinkDetail | null;
   packetDetail: PacketInspection | null;
   verbs: VerbsLabState;
@@ -779,6 +794,7 @@ export interface SceneUiState {
   explodeOpen: boolean;
   explodeAmount: number;
   explodePartKey: string | null;
+  soloFlowId: string | null;
 }
 
 export interface SceneCallbacks {

@@ -1288,3 +1288,14 @@ p.fl-part-focus { padding: 7px 10px; }
 .fl-part-detail code, .fl-part-row small code { font-family: var(--fl-mono); font-size: 11px; color: #7ef7e3; background: rgba(56,242,208,.09); border-radius: 4px; padding: 0 4px; }
 .fl-part-detail strong, .fl-part-row small strong { color: #eef8ff; font-weight: 650; }
 .fl-part-detail__tip { font-size: 11.5px; color: #b8ccea; background: rgba(88,166,255,.08); border-left: 2px solid rgba(88,166,255,.55); border-radius: 0 5px 5px 0; padding: 6px 8px; line-height: 1.6; margin-bottom: 9px; }
+
+/* ===== Per-flow coloring & solo focus UI ===== */
+.fl-solo-pill { display: inline-flex; align-items: center; gap: 6px; padding: 4px 9px; border-radius: 7px; background: rgba(56,242,208,.14); border: 1px solid rgba(56,242,208,.55); color: #7ef7e3; font-size: 11px; font-weight: 600; cursor: pointer; white-space: nowrap; }
+.fl-solo-pill:hover { background: rgba(56,242,208,.24); }
+.fl-solo-pill b { font-size: 13px; line-height: 1; opacity: .85; margin-left: 2px; }
+.fl-flow-color-mode { margin: 6px 0 9px; }
+.fl-flow-color-note { font-size: 10.8px; line-height: 1.5; color: #8fb5d8; padding: 6px 8px; border-radius: 6px; background: rgba(56,242,208,.06); border: 1px solid rgba(56,242,208,.16); }
+.fl-solo-banner { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 6px; padding: 5px 9px; border-radius: 6px; background: rgba(56,242,208,.14); border: 1px solid rgba(56,242,208,.38); color: #7ef7e3; font-size: 11px; }
+.fl-solo-banner button { border: 0; background: rgba(56,242,208,.18); color: #d8fff7; border-radius: 4px; padding: 2px 8px; font-size: 10.5px; cursor: pointer; }
+.fl-flow-row.is-solo { background: rgba(56,242,208,.07); }
+.fl-flow-row.is-solo .fl-flow-color { width: 11px; height: 11px; box-shadow: 0 0 0 2px rgba(255,255,255,.22); }

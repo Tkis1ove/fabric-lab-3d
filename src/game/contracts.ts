@@ -219,6 +219,7 @@ export interface IGameController {
   toggleExplode: (deviceId?: string | null) => void;
   setExplodeAmount: (amount: number) => void;
   selectExplodePart: (partKey: string | null) => void;
+  toggleSoloFlow: (flowId: string | null) => void;
   focusDevice: (id: string) => void;
   focusLink: (id: string) => void;
   focusOverview: () => void;

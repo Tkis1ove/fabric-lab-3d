@@ -29,7 +29,7 @@
  */
 import type {
   AccessFlags, BenchmarkRow, CollectiveAlgo, CqeRecord, Device, DeviceKind, DeviceMetric, EndpointVerbsState, EventLogEntry,
-  FabricKind, FlowSummary, Link, LinkMedium, LinkMetric, NetworkPolicy, PacketInspection, PulseEffect,
+  FabricKind, FlowSummary, FlowVisualInfo, Link, LinkMedium, LinkMetric, NetworkPolicy, PacketInspection, PulseEffect,
   QPState, QpSummary, RenderToken, RouteOptions, RouteResult, SimRenderState, StatsSummary, TimeSample,
   TokenKind, Topology, VerbFaultKind, VerbOpcode, VerbsLabConfig, VerbsLabState, WcStatus, CqeRecord as ModelCqe,
 } from '../model';
@@ -58,6 +58,12 @@ const PFC_PAUSE_SIM_SEC = 40e-6; // 40 us sim quanta refreshed every 26 us sim w
 const IPV4_CNP_BYTES = 78; // IPv4 CNP wire frame (without preamble/IFG)
 const RTO_SIM_SEC = 90e-6; // simulated RTO / NAK recovery base interval (90 us sim)
 const IB_CCT_IPD_FACTOR = [1, 0.85, 0.7, 0.52, 0.36, 0.22, 0.12, 0.06];
+
+/** High-contrast flow palette for dark backgrounds; adjacent hues are far apart so concurrent flows stay distinguishable. */
+const FLOW_PALETTE: readonly string[] = [
+  '#38bdf8', '#fb923c', '#4ade80', '#f472b6', '#facc15', '#a78bfa',
+  '#f87171', '#2dd4bf', '#e879f9', '#a3e635', '#60a5fa', '#fbbf24',
+];
 
 const OPCODE_WIRE: Record<string, string> = {
   RDMA_WRITE: '0x0A WRITE_ONLY',
@@ -641,6 +647,7 @@ export class SimEngine implements ISimEngine {
 
   private flows: Flow[] = []; // all subflows (active and recently finished kept briefly via groups)
   private groups: FlowGroup[] = [];
+  private flowVisualsStampPlayback = -Infinity; // last flowVisuals rebuild in reference playback seconds (-Infinity = force rebuild)
   private flowSeq = 1;
   private autoFlowReconcileReal = 0;
   private autoCooldownReal = 0;
@@ -754,6 +761,7 @@ export class SimEngine implements ISimEngine {
       highlightedLinkIds: [],
       highlightedDeviceIds: [],
       highlightColor: '#38bdf8',
+      flowVisuals: [],
     };
     this.stats = {
       goodputGBs: 0, wireGBs: 0, algbwGBs: 0, busbwGBs: 0, latencyUsAvg: 6, latencyUsP99: 12,
@@ -949,6 +957,8 @@ export class SimEngine implements ISimEngine {
         }
       }
     }
+    this.renderState.flowVisuals = [];
+    this.flowVisualsStampPlayback = -Infinity;
     this.rebuildLinkLoadMap();
   }
 
@@ -1334,7 +1344,49 @@ export class SimEngine implements ISimEngine {
   }
 
   getRenderState(): SimRenderState {
+    // Refresh flowVisuals on explicit dirty/0.2s playback-time throttle; unchanged frames reuse the same array reference.
+    // Note: playbackSec advances 1s per real second at 1x (unlike simTimeSec which is scaled by baseSimScale = 1e-4).
+    if (this.shouldRebuildFlowVisuals()) this.rebuildFlowVisuals();
     return this.renderState;
+  }
+
+  private shouldRebuildFlowVisuals(): boolean {
+    if (!Number.isFinite(this.flowVisualsStampPlayback) || Math.abs(this.playbackSec - this.flowVisualsStampPlayback) >= 0.2) {
+      return true;
+    }
+    // Zero-allocation membership/path check so start/stop/completion/reroute reflect immediately on next call.
+    const cached = this.renderState.flowVisuals;
+    let activeIdx = 0;
+    for (const g of this.groups) {
+      if (g.status !== 'active') continue;
+      if (activeIdx >= cached.length) return true;
+      const item = cached[activeIdx];
+      if (item.id !== g.id || item.kind !== g.kind || item.color !== g.color || item.pathLinkIds !== g.pathLinkIdsFull) {
+        return true;
+      }
+      activeIdx++;
+    }
+    return activeIdx !== cached.length;
+  }
+
+  private rebuildFlowVisuals(): void {
+    const next: FlowVisualInfo[] = [];
+    for (const g of this.groups) {
+      if (g.status !== 'active') continue;
+      next.push({
+        id: g.id,
+        label: g.label,
+        srcId: g.srcId,
+        dstId: g.dstId,
+        srcLabel: g.srcLabel,
+        dstLabel: g.dstLabel,
+        color: g.color,
+        kind: g.kind,
+        pathLinkIds: g.pathLinkIdsFull, // read-only reference shared with FlowGroup (no per-refresh slice allocation)
+      });
+    }
+    this.renderState.flowVisuals = next;
+    this.flowVisualsStampPlayback = this.playbackSec;
   }
 
   getStats(): StatsSummary {
@@ -2060,9 +2112,33 @@ export class SimEngine implements ISimEngine {
 
   /* ============================== P2P / flow creation ============================== */
 
-  private paletteColor(idx: number): string {
-    const colors = ['#38bdf8', '#22f3c5', '#a78bfa', '#4ade80', '#facc15', '#fb923c', '#f472b6', '#60a5fa', '#34d399', '#c084fc'];
-    return colors[idx % colors.length];
+  /**
+   * Pick the palette color used least by currently active flow groups (ties broken by first in palette,
+   * preferring a color different from excludeHex). Never keys off this.groups.length so pruned/stopped
+   * history entries cannot shift indices into collisions.
+   */
+  private nextFlowPaletteColor(excludeHex?: string): string {
+    const counts = new Map<string, number>();
+    for (const g of this.groups) {
+      if (g.status !== 'active') continue;
+      const key = g.color.toLowerCase();
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    const exclude = excludeHex?.toLowerCase();
+    let best: string = FLOW_PALETTE[0];
+    let bestCount = Infinity;
+    let bestExcluded = false;
+    for (const hex of FLOW_PALETTE) {
+      const key = hex.toLowerCase();
+      const n = counts.get(key) ?? 0;
+      const isExcluded = exclude !== undefined && key === exclude;
+      if (bestCount === Infinity || n < bestCount || (n === bestCount && bestExcluded && !isExcluded)) {
+        best = hex;
+        bestCount = n;
+        bestExcluded = isExcluded;
+      }
+    }
+    return best;
   }
 
   private dedupConsecutive(ids: string[]): string[] {
@@ -2753,7 +2829,7 @@ export class SimEngine implements ISimEngine {
     const group = this.makeFlowGroupSkeleton({
       label: opts.label || (opts.opcode === 'TCP_SEND' ? 'TCP Socket 对照流' : opts.opcode === 'RDMA_READ' ? 'RDMA Read 流' : 'RDMA Write 流'),
       kind, srcId, dstId, opcode: opts.opcode,
-      continuous, targetBytes, color: this.paletteColor(this.groups.length),
+      continuous, targetBytes, color: this.nextFlowPaletteColor(),
     });
     group.forceStaging = !!opts.forceStaging;
     group.forceGdr = !!opts.forceGdr;
@@ -2771,6 +2847,7 @@ export class SimEngine implements ISimEngine {
 
     this.groups.push(group);
     for (const f of group.subFlows) this.flows.push(f);
+    this.flowVisualsStampPlayback = -Infinity;
     this.pruneOldGroups();
 
     if (!this.suppressFlowStartLog && !group.localOnly && group.isTcp) {
@@ -2824,6 +2901,7 @@ export class SimEngine implements ISimEngine {
     g.status = 'stopped';
     g.statusText = '已被用户停止';
     g.endPlayback = this.playbackSec;
+    this.flowVisualsStampPlayback = -Infinity;
     for (const f of g.subFlows) {
       f.active = false;
       f.keepDraining = false;
@@ -2870,6 +2948,8 @@ export class SimEngine implements ISimEngine {
     this.stats.maxQueueMb = 0;
     for (const d of this.dirArr) d.utilBpsEma = 0;
     for (const g of this.groups) g.measuredRateBps = 0;
+    this.renderState.flowVisuals = [];
+    this.flowVisualsStampPlayback = -Infinity;
     // Controller also clears policy.backgroundLoad/incast; if still set, auto flows reconcile after short cooldown
     this.autoCooldownReal = 1.5;
   }
@@ -2922,6 +3002,7 @@ export class SimEngine implements ISimEngine {
 
   private deactivateGroupInternal(g: FlowGroup): void {
     g.status = 'stopped';
+    this.flowVisualsStampPlayback = -Infinity;
     for (const f of g.subFlows) {
       f.active = false;
       f.hopBuf.fill(0); f.hopCe.fill(0); f.hopLogical.fill(0); f.queuedTotal = 0;
@@ -2946,7 +3027,7 @@ export class SimEngine implements ISimEngine {
     const group = this.makeFlowGroupSkeleton({
       label, kind: role === 'bg' ? 'background' : 'incast', srcId: srcNic.id, dstId: dstNic.id,
       opcode: 'RDMA_WRITE', continuous: true, targetBytes: 0,
-      color: role === 'victim' ? '#4ade80' : role === 'bg' ? '#64748b' : '#fb7185',
+      color: role === 'victim' ? '#4ade80' : this.nextFlowPaletteColor(),
       isAuto: true,
     });
     (group as FlowGroup & { autoRole?: string }).autoRole = role;
@@ -2966,6 +3047,7 @@ export class SimEngine implements ISimEngine {
     }
     this.groups.push(group);
     for (const f of group.subFlows) this.flows.push(f);
+    this.flowVisualsStampPlayback = -Infinity;
     return true;
   }
 

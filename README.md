@@ -12,17 +12,27 @@
 
 | 标题页 · 实时数据中心全景 | RDMA Verbs 建连与报文字节解剖 |
 | :---: | :---: |
-| ![标题页全景](https://tkis1ove.github.io/fabric-lab-3d/screenshots/01-title.png) | ![RDMA Verbs 报文解剖](https://tkis1ove.github.io/fabric-lab-3d/screenshots/03-verbs-packet.png) |
+| ![标题页全景](./docs/screenshots/01-title.png) | ![RDMA Verbs 报文解剖](./docs/screenshots/03-verbs-packet.png) |
 | **RoCEv2 PFC / DCQCN 拥塞风暴** | **单机 HGX 与 NVLS 集合通信** |
-| ![PFC 拥塞与 DCQCN](https://tkis1ove.github.io/fabric-lab-3d/screenshots/04-m4-congestion.png) | ![HGX NVLS 集合通信](https://tkis1ove.github.io/fabric-lab-3d/screenshots/02-hgx-nvlink.png) |
+| ![PFC 拥塞与 DCQCN](./docs/screenshots/04-m4-congestion.png) | ![HGX NVLS 集合通信](./docs/screenshots/02-hgx-nvlink.png) |
+
+**玻璃数据通道 + 走完全程的发光粒子 · 一颗小球沿管道从源走到目的，一看就懂数据怎么流**
+
+| 单流通道全程（管上圆环 = 途经设备门环，细竖线连到对应硬件） | 「跟随粒子镜头」跟拍小球穿过交换机上方管道 |
+| :---: | :---: |
+| ![玻璃数据通道](./docs/screenshots/07-flow-channel.png) | ![跟随粒子镜头](./docs/screenshots/08-flow-follow-cam.png) |
+
+**多流并行：不同点对点流专属色玻璃管道，共享链路自动并排分道不重叠**
+
+![多流并行玻璃通道](./docs/screenshots/09-multiflow-channels.png)
 
 **逐硬件图鉴百科 · 12 篇专章与原创 SVG 结构插画（点 3D 硬件即可直达对应专章）**
 
-![硬件图鉴百科](https://tkis1ove.github.io/fabric-lab-3d/screenshots/05-hardware-guide.png)
+![硬件图鉴百科](./docs/screenshots/05-hardware-guide.png)
 
 **硬件爆炸拆解（Exploded View）· 按物理层拆开 3D 硬件，逐层点选学原理、直达百科高亮段落**
 
-![硬件爆炸拆解](https://tkis1ove.github.io/fabric-lab-3d/screenshots/06-exploded-gpu.png)
+![硬件爆炸拆解](./docs/screenshots/06-exploded-gpu.png)
 
 > 完整 13 章背景调研与规范出处见：[AI-Infra 网络与互联调研报告](./docs/AI-Infra-网络与互联调研报告.md)。
 
@@ -34,7 +44,7 @@
 - **报文解剖器**：查看正在飞行的数据块（支持镜头跟随）或在手动组包台拼装 IB / RoCEv1 / RoCEv2 / CNP / PFC / PCIe TLP / UET 报文，按字节比例显示每一层头与字段。
 - **逐硬件图鉴百科**：11 种硬件（GPU、CPU/NUMA、PCIe Switch、NVSwitch、HCA/NIC、NVMe 存储、IB Leaf/Spine、RoCE Leaf/Spine、Subnet Manager）与线缆/光模块介质各有独立专章，配**原创精致 SVG 硬件结构插画**（引线标注部件与参数）、核心参数卡、数据面/控制面旅程、游戏内实验指南与规范出处；在 3D 中点选设备可一键跳转对应专章，支持全文检索、章内目录与相关章节互跳。
 - **硬件爆炸拆解（Exploded View）**：所有硬件均可分层悬浮拆开——GPU 拆出 PCB/封装中介层/HBM/Die/Stiffener，CPU 拆出插槽/基板/IHS/DIMM 阵列，网卡拆出 PCB/去耦时钟/主控 ASIC/OSFP 光笼，交换机更会把平时藏在壳内的交换主板与 ASIC 散热模组一起掀开。支持程度滑块（10%–100%）、3D 点击零件层、层标签与部件列表三处同步选择；合拢时与组装态严格几何重合。
-- **按流着色、连续流轨迹与单流聚焦**：默认开启按流着色——**不同点对点流用高区分度独立色，每条流画一条从头到尾不断色的连续轨迹线**（普通半透明材质而非霓虹叠加发光），飞行数据块严格沿所属轨迹中心飞行；物理线缆统一退成深灰底色，把颜色只留给数据流。最多同时绘制 12 条连续轨迹并优先显示手动发起的 P2P / Verbs 流（更多并发流可用单流聚焦逐条查看）；**常规 ACK 与 FCP 信用回包默认隐藏**（避免满屏绿色碎块，需要研究确认与信用机制时在顶栏「图层 → ACK / 信用包」一键开启；`PFC` / `CNP` / `SM` 控制包仍正常显示）。左侧「活跃流」每条流前的色点与 3D 轨迹一致，点准星图标「单流聚焦」可只看这一条流的完整轨迹与数据包（顶栏胶囊一键恢复全部）。顶栏「图层 → 热力图」可随时切回链路利用率、队列深度、PFC 暂停、ECN 标记或 IB 信用等链路指标热力图（热力图模式使用链路色阶光带）。开启单流聚焦时，右侧检查器顶部自动出现**「单流逐跳路径」清单**：按真实路由依次列出 `源 GPU → PCIe Switch → NIC → Leaf → Spine → Leaf → NIC → PCIe Switch → 目的 GPU` 每个节点与每段链路，标明沿该流方向的速率、利用率、队列与 PFC 暂停状态（顶部给出路径健康度摘要），支持点击任意节点聚焦检查、「上一跳 / 下一跳」沿路由逐跳巡航，以及「信用/ACK」开关只在经过该流路径的链路上显示反馈包。选中硬件直接在**三维本体上柔和发光**（贴合硬件轮廓的本体辉光 + 本体提亮，无任何地面圆圈），鼠标悬停仅让硬件本体轻微提亮。按流轨迹带有明确的流向箭头、起终点光点标记与沿轨迹飞行的亮色数据块，开启单流聚焦时镜头自动平滑框出整条流路由（只自动取景一次，不抢占后续手动镜头）。
+- **玻璃数据通道、走完全程的发光粒子与单流聚焦**：默认开启按流着色——**每条活跃业务流对应一根专属色的半透明玻璃通道管**（自定义菲涅尔着色：边缘轮廓高光 + 柱面高光条，管身带本流颜色，中心保持通透便于看清内部粒子；非霓虹叠加），物理线缆退成深灰底色。**一颗发光圆粒子（亮白芯 + 同色柔光晕）沿通道从源端完整走到目的端，到达后做缩放到达脉冲再发下一颗**；粒子速度与顶栏倍速（`0.25×`–`16×`）联动，**暂停仿真时小球立即冻结在管道里当前位置**，方便凑近观察它在哪一跳。管道采用高于硬件的安全净空路径：纯机内段低低掠过 GPU/PCIe Switch 风扇上方，跨机出机箱段抬升越过服务器顶框与交换机风扇顶，**绝不钻进机箱或交换机壳内把球挡住**。管上圆环 = **途经设备门环**（小球逐环穿过，直观看到过了几台交换机），细竖线把每个门环连到对应物理硬件，管内小三角指示流向；**共享同一段物理链路的并发流自动并排分道**（固定世界坐标车道偏移，在同一台交换机上方也不重叠），最多同时显示 6 条玻璃通道并优先手动 P2P / Verbs 流。**直接点击 3D 玻璃管道即可进入该流的单流聚焦**（按 3D 距离最近命中判定，点悬在交换机上方的管道不会被下方交换机抢点击）。**常规 ACK 与 FCP 信用回包默认隐藏**（顶栏「图层 → ACK / 信用包」或单流卡「信用/ACK」开启后，反馈包沿该流玻璃通道反向滑行；`PFC` / `CNP` / `SM` 控制包仍正常显示）。顶栏「图层 → 热力图」可随时切回链路利用率、队列深度、PFC 暂停、ECN 标记或 IB 信用等热力图（热力图模式使用链路色阶光带）。开启单流聚焦时，右侧出现**「单流逐跳路径」清单**（逐节点/逐链路速率、利用率、队列、PFC 状态与健康度摘要，支持「上一跳 / 下一跳」巡航与路由聚焦），并可一键打开**「跟随粒子镜头」**让镜头平滑跟拍小球在通道里走完全程。选中硬件直接在**三维本体上柔和发光**（贴合硬件轮廓的本体辉光 + 本体提亮，无任何地面圆圈），鼠标悬停仅让本体轻微提亮。
 
 ## 如何运行
 
@@ -52,9 +62,10 @@ npm run preview      # 预览构建产物
 自检与测试：
 
 ```bash
-npm test                    # 46 项单元测试（协议关卡、百科 SVG、爆炸拆解、按流配色与单流状态机，纯 Node）
+npm test                    # 49 项单元测试（协议关卡、百科 SVG、爆炸拆解、按流配色与单流、通道粒子与跟随状态，纯 Node）
 npm run verify              # 三态冒烟、画布非黑、W/D 方向断言、零控制台报错（需先 npm run build）
 npm run verify:full         # 全流程浏览器 E2E：36 项真实 UI/六态/任务/Verbs/终端/DIY/百科/缩放断言与多状态截图
+npm run verify:channels     # 玻璃通道专项 E2E：16 项主粒子全程/到达脉冲/暂停冻结/倍速/跟拍/点管道选流/并行净距断言
 ```
 
 > 浏览器自检脚本会自动查找本机 Playwright 缓存的 Chromium 或系统 Chrome / Edge（也可先执行 `npx playwright install chromium` 安装自带 Chromium）。所有游戏模型与音效均由代码程序化生成，开箱即玩，无需外部素材下载。
@@ -96,7 +107,7 @@ npm run deploy:pages -- --no-build  # 跳过构建，直接发布当前已有的
 
 ## 已验证的测试与性能基线
 
-- **单元测试**：`tests/protocol.spec.ts`（拓扑不变量、带宽精确公式、IB/RoCEv1/v2/CNP/PFC 字节布局、纯 Write 不耗 RQ、RNR 重试耗尽进 ERR 再恢复、错 rkey 访问权限错误）+ `tests/missions.spec.ts`（8 关全部“初始基线无法过关、参考解可拿星通关”，外加“关 PFC 取巧”和“无重排盲目喷洒”反取巧断言、状态机、DIY 撤销重做/存档/导入导出、CLI 与百科全部快捷命令）+ `tests/encyclopedia.spec.ts`（25 篇章节结构、12 篇硬件图鉴覆盖全部 `DeviceKind`、`related` 零死链、零 ASCII 图、17 张 SVG 插画同时挂载全局 ID 唯一且引用完整）。再加 `tests/exploded.spec.ts`（爆炸分层顺序与合拢包围盒等价、全部部件百科定位关键词在正文段落中真实命中、控制器拆解状态机与自动复位）。再加 `tests/flow-colors.spec.ts`（并发点对点流颜色互不相同、`flowVisuals` 路径合法且与 token `flowId` 对应、默认按流着色与单流聚焦互斥清理逻辑）。共 **46/46 通过**。
+- **单元测试**：`tests/protocol.spec.ts`（拓扑不变量、带宽精确公式、IB/RoCEv1/v2/CNP/PFC 字节布局、纯 Write 不耗 RQ、RNR 重试耗尽进 ERR 再恢复、错 rkey 访问权限错误）+ `tests/missions.spec.ts`（8 关全部“初始基线无法过关、参考解可拿星通关”，外加“关 PFC 取巧”和“无重排盲目喷洒”反取巧断言、状态机、DIY 撤销重做/存档/导入导出、CLI 与百科全部快捷命令）+ `tests/encyclopedia.spec.ts`（25 篇章节结构、12 篇硬件图鉴覆盖全部 `DeviceKind`、`related` 零死链、零 ASCII 图、17 张 SVG 插画同时挂载全局 ID 唯一且引用完整）。再加 `tests/exploded.spec.ts`（爆炸分层顺序与合拢包围盒等价、全部部件百科定位关键词在正文段落中真实命中、控制器拆解状态机与自动复位）。再加 `tests/flow-colors.spec.ts`（并发点对点流颜色互不相同、`flowVisuals` 路径合法且与 token `flowId` 对应、默认按流着色与单流聚焦互斥清理逻辑）+ `tests/channel-flow.spec.ts`（跟随粒子镜头开关与 `SceneUiState` 同步、退出单流/停流自动复位、`particleFlowScale` 随倍速与暂停变化）。共 **49/49 通过**。
 - **浏览器验证路径**：Playwright + Chromium，在真实 GPU **Intel Arc B390（ANGLE D3D11）** 上验证；官方 `verify-game.mjs` 与全流程 `verify-full.mjs` 均为 **0 控制台错误、0 未捕获异常、0 HTTP 404/5xx**。
 - **代表性性能**（精修模型后在 Intel Arc B390 上实测 High 画质）：标题实时场景约 38 draw calls / 12.2 万三角形；HGX 单机沙盒约 28 draw calls / 4.2 万三角形；NVL72 72 卡全景约 28 draw calls / 35.3 万三角形 / **144 FPS**；繁忙 Rail 集群 Ring 压测约 **144 FPS**、33 draw calls / 约 11.7 万三角形。同时支持 Low / Medium / High 画质降级。
 

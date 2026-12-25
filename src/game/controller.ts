@@ -237,6 +237,7 @@ export class GameController implements IGameController {
   };
   private heatmapMode: UiSnapshot['heatmapMode'] = 'flow';
   private soloFlowId: string | null = null;
+  private followSoloParticle = false;
   private autoRotate = false;
   private tutorial: TutorialState = { active: false, stepIndex: 0, steps: [] };
   private tutorialGdrOffSeen = false;
@@ -301,6 +302,7 @@ export class GameController implements IGameController {
       pendingConnectSourceId: null, focusHostId: null, chasePacketId: null, autoRotate: true,
       layerVisibility: this.layerVisibility, heatmapMode: this.heatmapMode,
       explodeDeviceId: null, explodeOpen: false, explodeAmount: 0, explodePartKey: null, soloFlowId: null,
+      particleFlowScale: 1, followSoloParticle: false,
     };
     void firstMission;
     this.loadTopologyIntoWorld(this.topology, true);
@@ -420,6 +422,8 @@ export class GameController implements IGameController {
     this.sceneUi.explodeAmount = this.explodeState.amount;
     this.sceneUi.explodePartKey = this.explodeState.partKey;
     this.sceneUi.soloFlowId = this.soloFlowId;
+    this.sceneUi.particleFlowScale = (this.simPaused || this.fsm.state === 'paused') ? 0 : this.timeScale;
+    this.sceneUi.followSoloParticle = this.followSoloParticle && Boolean(this.soloFlowId);
     this.scene.render(dtRealSec, this.engine.getRenderState(), this.sceneUi);
   }
 
@@ -455,6 +459,7 @@ export class GameController implements IGameController {
     this.scene.setTopology(this.topology, resetCamera);
     this.resetExplode();
     this.soloFlowId = null;
+    this.followSoloParticle = false;
     this.selection.deviceId = null;
     this.selection.linkId = null;
     this.selection.packetId = null;
@@ -1713,10 +1718,17 @@ export class GameController implements IGameController {
   toggleSoloFlow = (flowId: string | null): void => {
     if (!flowId || this.soloFlowId === flowId) {
       this.soloFlowId = null;
+      this.followSoloParticle = false;
     } else {
       this.soloFlowId = flowId;
       this.heatmapMode = 'flow';
     }
+    this.audio.sfx('ui');
+    this.emit();
+  };
+
+  setFollowSoloParticle = (on: boolean): void => {
+    this.followSoloParticle = Boolean(on) && Boolean(this.soloFlowId);
     this.audio.sfx('ui');
     this.emit();
   };
@@ -1779,6 +1791,7 @@ export class GameController implements IGameController {
   stopFlow = (flowId: string): void => { if (this.soloFlowId === flowId) this.soloFlowId = null; this.engine.stopFlow(flowId); this.emit(); };
   stopAllTraffic = (): void => {
     this.soloFlowId = null;
+    this.followSoloParticle = false;
     this.engine.stopAllTraffic();
     this.topology.policy.backgroundLoad = 0;
     this.topology.policy.incast = false;
@@ -2101,7 +2114,10 @@ export class GameController implements IGameController {
 
   private rebuildSnapshot(): void {
     if (this.explodeState.deviceId && !this.topology.devices.some((d) => d.id === this.explodeState.deviceId)) this.resetExplode();
-    if (this.soloFlowId && !this.engine.getFlows().some((f) => f.id === this.soloFlowId && f.status === 'active')) this.soloFlowId = null;
+    if (this.soloFlowId && !this.engine.getFlows().some((f) => f.id === this.soloFlowId && f.status === 'active')) {
+      this.soloFlowId = null;
+      this.followSoloParticle = false;
+    }
     const st = this.engine.getStats();
     const rs = this.scene.getStats();
     const devLabelById = new Map<string, string>();
@@ -2185,6 +2201,7 @@ export class GameController implements IGameController {
       explode: { ...this.explodeState },
       soloFlowId: this.soloFlowId,
       soloFlowPath: this.soloFlowId ? this.buildSoloFlowPath() : null,
+      followSoloParticle: this.followSoloParticle && Boolean(this.soloFlowId),
       deviceDetail: this.selection.deviceId ? this.buildDeviceDetail(this.selection.deviceId) : null,
       linkDetail: this.selection.linkId ? this.buildLinkDetail(this.selection.linkId) : null,
       packetDetail,

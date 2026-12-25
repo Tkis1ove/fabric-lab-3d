@@ -1,4 +1,4 @@
-import { ArrowDown, ChevronLeft, ChevronRight, Crosshair, Layers, Radio, X } from 'lucide-react'
+import { ArrowDown, ChevronLeft, ChevronRight, Crosshair, Layers, Radio, Video, X } from 'lucide-react'
 import { DEVICE_KIND_SHORT, MEDIUM_LABELS, formatGbps, formatNum } from './format'
 import { useUi } from './uiContext'
 
@@ -65,6 +65,17 @@ export default function SoloFlowPathCard() {
           <X size={11} />
         </button>
       </div>
+
+      <button
+        type="button"
+        className={`fl-btn fl-btn--tiny fl-btn--block ${snapshot.followSoloParticle ? 'fl-btn--primary' : 'fl-btn--secondary'} fl-mb-sm`}
+        style={{ marginBottom: 8 }}
+        onClick={() => controller.setFollowSoloParticle(!snapshot.followSoloParticle)}
+        aria-pressed={snapshot.followSoloParticle}
+        title="开启后镜头跟随通道中的发光粒子一起在通道里旅行（可随时点这里或顶栏复位退出）"
+      >
+        <Video size={12} /> {snapshot.followSoloParticle ? '跟随粒子镜头：已开启（点击退出跟随）' : '跟随粒子镜头：跟着小球在通道里走一遍'}
+      </button>
 
       <div className="fl-solo-hop-list">
         {nodes.map((n, i) => {

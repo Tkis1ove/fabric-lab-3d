@@ -783,6 +783,7 @@ export interface UiSnapshot {
   explode: ExplodeUiState;
   soloFlowId: string | null;
   soloFlowPath: SoloFlowPathInfo | null;
+  followSoloParticle: boolean;
   linkDetail: LinkDetail | null;
   packetDetail: PacketInspection | null;
   verbs: VerbsLabState;
@@ -828,6 +829,8 @@ export interface SceneUiState {
   explodeAmount: number;
   explodePartKey: string | null;
   soloFlowId: string | null;
+  particleFlowScale: number; // timeScale when running, 0 when sim paused — drives channel hero particle motion
+  followSoloParticle: boolean; // camera follows the solo channel's traveling particle
 }
 
 export interface SceneCallbacks {
@@ -837,4 +840,5 @@ export interface SceneCallbacks {
   onGroundClick: (x: number, z: number) => void;
   onMoveDevice: (id: string, x: number, z: number) => void;
   onExplodePartClick?: (partKey: string | null) => void;
+  onFlowChannelClick?: (flowId: string) => void;
 }

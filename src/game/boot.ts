@@ -32,6 +32,7 @@ export function startGame(canvas: HTMLCanvasElement): IGameController {
     onGroundClick: (x, z) => controller?.handleGroundClick(x, z),
     onMoveDevice: (id, x, z) => controller?.moveDevice(id, x, z),
     onExplodePartClick: (key) => controller?.handleExplodePartClick(key),
+    onFlowChannelClick: (flowId) => controller?.toggleSoloFlow(flowId),
   });
 
   const initial: Topology = createPreset('cluster-ib-clos', { nodeCount: 4, gpusPerNode: 4, networkSpeedGbps: 400, oversubscription: 2 });

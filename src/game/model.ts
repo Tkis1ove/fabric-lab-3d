@@ -807,6 +807,8 @@ export interface UiSnapshot {
   soloFlowPath: SoloFlowPathInfo | null;
   followSoloParticle: boolean;
   heroParticle: HeroParticleTelemetry | null;
+  lesson: LessonRuntimeSnapshot;
+  practiceMastery: Record<string, PracticeMasteryEntry>;
   linkDetail: LinkDetail | null;
   packetDetail: PacketInspection | null;
   verbs: VerbsLabState;
@@ -836,6 +838,21 @@ export interface ExplodeUiState {
   partKey: string | null;
 }
 
+export interface PracticeMasteryEntry {
+  lessonId: string;
+  title: string;
+  takeaways: string[];
+  masteredAt: string;
+}
+
+export interface LessonRuntimeSnapshot {
+  active: boolean;
+  lessonId: string | null;
+  stepIndex: number;
+  completedLesson: boolean;
+  completedLessons: string[];
+}
+
 export interface SceneUiState {
   selectedDeviceId: string | null;
   selectedLinkId: string | null;
@@ -854,6 +871,7 @@ export interface SceneUiState {
   soloFlowId: string | null;
   particleFlowScale: number; // timeScale when running, 0 when sim paused — drives channel hero particle motion
   followSoloParticle: boolean; // camera follows the solo channel's traveling particle
+  coachFocusDeviceIds?: string[]; // lesson coach golden beacon targets (no ground rings)
 }
 
 export interface SceneCallbacks {

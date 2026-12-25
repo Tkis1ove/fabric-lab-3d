@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ArrowUp, BookOpen, Check, ChevronRight, Code2, Copy, ExternalLink, Link2, Search, Sparkles, Tag, X } from 'lucide-react'
 import { ENCYCLOPEDIA_SECTIONS } from '@/game/content/encyclopedia'
+import { LESSONS } from '@/game/content/lessons'
+import { useUi } from './uiContext'
 import type { EncyclopediaBlock, EncyclopediaSection } from '@/game/contracts'
 import Modal from './Modal'
 import { EncyclopediaFigure } from './figures/EncyclopediaFigure'
@@ -68,6 +70,9 @@ const TONE_CLASS: Record<string, string> = {
 }
 
 export default function HandbookModal({ initialSectionId, highlightKeyword, onClose }: HandbookModalProps) {
+  const { controller, snapshot } = useUi()
+  const masteryMap = snapshot.practiceMastery || {}
+  const masteredCount = Object.keys(masteryMap).length
   const sections = ENCYCLOPEDIA_SECTIONS as EncyclopediaSection[]
   const [selectedId, setSelectedId] = useState<string>(() => {
     if (initialSectionId && sections.some((s) => s.id === initialSectionId)) return initialSectionId
@@ -207,10 +212,18 @@ export default function HandbookModal({ initialSectionId, highlightKeyword, onCl
       width="min(1260px, 96vw)"
       height="88vh"
       className="fl-handbook-modal"
-      headerExtra={<span className="fl-badge fl-badge--cyan">{sections.length} 篇专章</span>}
+      headerExtra={
+        <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+          {masteredCount > 0 && <span className="fl-badge" style={{ background: 'rgba(52,211,153,.14)', color: '#34d399', border: '1px solid rgba(52,211,153,.35)' }}>✓ 实践掌握 {masteredCount} 章</span>}
+          <span className="fl-badge fl-badge--cyan">{sections.length} 篇专章</span>
+        </div>
+      }
     >
       <div className="fl-handbook">
         <aside className="fl-handbook-nav">
+          <div style={{ padding: '8px 10px', marginBottom: 6, borderRadius: 8, background: masteredCount > 0 ? 'rgba(52,211,153,.08)' : 'rgba(56,242,208,.05)', border: '1px solid rgba(56,242,208,.18)', fontSize: 11, lineHeight: 1.5, color: '#b8d8f2' }}>
+            <strong style={{ color: '#34d399' }}>✓ 已实践点亮 {masteredCount} 章</strong> · 做实验代替啃原文，未读长文也能直接闯关
+          </div>
           <div className="fl-handbook-search">
             <Search size={14} />
             <input type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="搜索 GPU、网卡、NVSwitch、4791…" aria-label="搜索百科内容" />
@@ -256,7 +269,8 @@ export default function HandbookModal({ initialSectionId, highlightKeyword, onCl
                       onClick={() => selectSection(s.id)}
                     >
                       <ChevronRight size={12} className="fl-handbook-nav-arrow" />
-                      <span>{s.title}</span>
+                      <span style={{ flex: 1, minWidth: 0 }}>{s.title}</span>
+                      {masteryMap[s.id] && <span title="已通过研习课动手实践掌握本主题" style={{ marginLeft: 'auto', fontSize: 10, fontWeight: 700, color: '#34d399', whiteSpace: 'nowrap' }}>✓ 已实践</span>}
                     </button>
                   ))}
                 </div>
@@ -276,6 +290,32 @@ export default function HandbookModal({ initialSectionId, highlightKeyword, onCl
                   {activeSection.tags.map((tag) => <span key={tag} className="fl-tag"><Tag size={10} /> {tag}</span>)}
                 </div>
               </header>
+
+              {masteryMap[activeSection.id] ? (
+                <div data-testid="handbook-mastery-card" style={{ marginBottom: 14, padding: '13px 15px', borderRadius: 11, background: 'linear-gradient(155deg, rgba(16,56,48,.55), rgba(11,26,40,.85))', border: '1px solid rgba(52,211,153,.42)' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
+                    <strong style={{ fontSize: 13, color: '#34d399' }}>🎓 你已亲手做实验掌握了这一主题（来自「{masteryMap[activeSection.id].title}」）</strong>
+                    <button type="button" className="fl-btn fl-btn--tiny fl-btn--secondary" onClick={() => { controller.startLesson(masteryMap[activeSection.id].lessonId); onClose() }}>
+                      再练一次这课
+                    </button>
+                  </div>
+                  <ul style={{ margin: '8px 0 6px', paddingLeft: 18, fontSize: 12.5, lineHeight: 1.65, color: '#dcfcef' }}>
+                    {masteryMap[activeSection.id].takeaways.map((t, i) => <li key={i}>{t}</li>)}
+                  </ul>
+                  <p style={{ margin: 0, fontSize: 11.5, color: '#9fc5b8' }}>以下百科原文已变为「选读深入资料」，不必逐字通读；遇到想深挖的参数、字段格式或排障命令时再来查即可。</p>
+                </div>
+              ) : (() => {
+                const linked = LESSONS.find((l) => l.encyclopediaIds.includes(activeSection.id))
+                if (!linked) return null
+                return (
+                  <div style={{ marginBottom: 14, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap', padding: '9px 13px', borderRadius: 9, background: 'rgba(56,242,208,.06)', border: '1px solid rgba(56,242,208,.22)', fontSize: 12, color: '#cde8f5' }}>
+                    <span>💡 不想先读长文？去「第 {linked.index} 课 · {linked.componentTag}」动手做实验，约 2 分钟即可点亮本章。</span>
+                    <button type="button" className="fl-btn fl-btn--tiny fl-btn--primary" onClick={() => { controller.startLesson(linked.id); onClose() }} data-testid="handbook-go-practice">
+                      去动手掌握本章
+                    </button>
+                  </div>
+                )
+              })()}
 
               {activeHighlight && (
                 <div className="fl-highlight-banner" role="status">

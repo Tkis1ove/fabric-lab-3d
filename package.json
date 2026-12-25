@@ -29,12 +29,13 @@
     "build": "tsc -b && vite build",
     "check": "tsc -b",
     "preview": "vite preview",
-    "test": "vitest run tests/protocol.spec.ts tests/missions.spec.ts tests/encyclopedia.spec.ts tests/exploded.spec.ts tests/flow-colors.spec.ts tests/channel-flow.spec.ts",
+    "test": "vitest run tests/protocol.spec.ts tests/missions.spec.ts tests/encyclopedia.spec.ts tests/exploded.spec.ts tests/flow-colors.spec.ts tests/channel-flow.spec.ts tests/lessons.spec.ts",
     "verify": "node scripts/verify-game.mjs",
     "verify:full": "node scripts/verify-full.mjs",
     "verify:channels": "node scripts/verify-channels.mjs",
     "verify:ux": "node scripts/verify-ux-playtest.mjs",
-    "deploy:pages": "node scripts/deploy-pages.mjs"
+    "deploy:pages": "node scripts/deploy-pages.mjs",
+    "verify:lessons": "node scripts/verify-lessons.mjs"
   },
   "dependencies": {
     "@dimforge/rapier3d-compat": "^0.17.3",

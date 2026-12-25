@@ -6,7 +6,9 @@ import {
   ChevronRight,
   Compass,
   Cpu,
+  GraduationCap,
   Layers,
+  Map as MapIcon,
   Maximize2,
   Network,
   Play,
@@ -18,13 +20,14 @@ import {
   VolumeX,
 } from 'lucide-react'
 import { MISSIONS, stripMissionOrdinal } from '@/game/content/missions'
+import { LESSONS } from '@/game/content/lessons'
 import type { MissionDefinition } from '@/game/model'
 import { QUICK_SCENE_CARDS, RED_LINE_FACTS } from './presetData'
 import { toggleFullscreen } from './format'
 import { useUi } from './uiContext'
 
 export default function TitleScreen() {
-  const { controller, snapshot, openHandbook, setPresetOpen, setShortcutsOpen, pushNotice } = useUi()
+  const { controller, snapshot, openHandbook, openLessonMap, setPresetOpen, setShortcutsOpen, pushNotice } = useUi()
   const [factIndex, setFactIndex] = useState(0)
   const [fullscreen, setFullscreen] = useState(Boolean(document.fullscreenElement))
 
@@ -46,6 +49,9 @@ export default function TitleScreen() {
   const completedCount = Object.values(snapshot.missionRecords).filter((r) => r.completed).length
   const totalStars = Object.values(snapshot.missionRecords).reduce((sum, r) => sum + (r.stars || 0), 0)
   const fact = RED_LINE_FACTS[factIndex]
+  const lessonsDone = LESSONS.filter((l) => snapshot.lesson?.completedLessons?.includes(l.id)).length
+  const nextLesson = LESSONS.find((l) => !snapshot.lesson?.completedLessons?.includes(l.id)) ?? LESSONS[0]
+  const masteredTopics = Object.keys(snapshot.practiceMastery || {}).length
 
   const loadQuickScene = (id: string, name: string) => {
     controller.loadPreset(id)
@@ -93,14 +99,28 @@ export default function TitleScreen() {
           <button
             type="button"
             className="fl-btn fl-btn--primary fl-btn--hero"
-            onClick={() => nextMission && controller.enterPlay('mission', nextMission.id)}
-            title="进入第一个未完成的任务；全部完成则从第 1 关继续"
+            onClick={() => controller.startLesson(nextLesson.id)}
+            title="从一块 GPU 起步，11 课循序渐进动手掌握网络组件与协议，无需先读百科"
+            data-testid="start-learning-path"
           >
-            <Play size={18} fill="currentColor" />
-            <span>开始任务生涯<small>{nextMission ? `下一站：第 ${nextMission.index} 关 · ${stripMissionOrdinal(nextMission.title)}` : '8 关完整实验生涯'}</small></span>
+            <GraduationCap size={20} />
+            <span>{lessonsDone > 0 ? `继续动手研习之路（已学 ${lessonsDone}/${LESSONS.length} 课）` : '动手研习之路：从一块 GPU 开始'}<small>不用先读百科 · 做会一个组件就点亮一页百科图鉴{lessonsDone > 0 ? ` · 下一课：${nextLesson.title}` : ''}</small></span>
             <ArrowRight size={18} className="fl-hero-arrow" />
           </button>
-          <div className="fl-key-hint"><kbd>Space</kbd> 快速进入未完成任务</div>
+
+          <div className="fl-hero-secondary">
+            <button type="button" className="fl-btn fl-btn--secondary" onClick={openLessonMap} data-testid="title-open-lesson-map">
+              <MapIcon size={16} /> 学习地图（自由选课）{lessonsDone > 0 ? ` · ${lessonsDone}/11` : ''}
+            </button>
+            <button
+              type="button"
+              className="fl-btn fl-btn--secondary"
+              onClick={() => nextMission && controller.enterPlay('mission', nextMission.id)}
+              title={nextMission ? `经典任务生涯：第 ${nextMission.index} 关 · ${stripMissionOrdinal(nextMission.title)}` : '8 关完整实验生涯'}
+            >
+              <Play size={15} /> 经典八关挑战{completedCount > 0 ? `（${completedCount}/8）` : ''}
+            </button>
+          </div>
 
           <div className="fl-hero-secondary">
             <button type="button" className="fl-btn fl-btn--secondary" onClick={() => controller.enterPlay('sandbox')}>
@@ -116,6 +136,7 @@ export default function TitleScreen() {
               <Compass size={16} /> 交互式 3 分钟导览
             </button>
           </div>
+          <div className="fl-key-hint"><kbd>Space</kbd> 快速进入经典任务生涯{masteredTopics > 0 ? ` · 已通过实践点亮 ${masteredTopics} 个百科主题` : ''}</div>
         </div>
 
         <div className="fl-quick-heading">

@@ -2353,6 +2353,8 @@ export class SimEngine implements ISimEngine {
         avoidLinkIds: avoidArr,
       });
       let np: { devIds: string[]; linkIds: string[] } | null = r.ok ? this.normalizeNetPath(srcNicId, dstNicId, r) : null;
+      const smGateRejected = !r.ok && p.fabric === 'ib' && !this.smReady && (r.error || '').includes('LID');
+      if (smGateRejected) return null;
       if (!np || (mode === 'adaptive' && np.linkIds.some((lid) => degradedLinks.has(lid)))) {
         const dij = this.networkDijkstra(srcNicId, dstNicId, seed, avoidArr ? new Set(avoidArr) : undefined, mode === 'adaptive');
         if (dij && !(mode === 'adaptive' && dij.linkIds.some((lid) => degradedLinks.has(lid)) && !avoid)) {
@@ -2683,6 +2685,12 @@ export class SimEngine implements ISimEngine {
       group.qpPerConnUsed = 1;
       group.routingMode = p.routing;
       return { ok: true, message: '本机 P2P/内部路径已建立', subPaths, maxRateBps: stagingLocal ? Math.min(maxRate, 22e9 * 8) : maxRate };
+    }
+
+    // Enforce routeFor's IB Subnet Manager gate for cross-host traffic before network Dijkstra fallbacks.
+    // Without valid LIDs and an LFT programmed by the SM, IB switches cannot forward any cross-host data packet.
+    if (!route.ok && p.fabric === 'ib' && !this.smReady && (route.error || '').includes('LID')) {
+      return { ok: false, message: route.error || 'SM 未就绪（LID/LFT 未下发）：请先运行 Subnet Manager' };
     }
 
     if (!route.ok && !srcIsExtSwitch && !dstIsExtSwitch && (route.error || '').includes('LID') === false) {
@@ -5209,16 +5217,20 @@ export class SimEngine implements ISimEngine {
       const bNic = v.b.nicId ? this.deviceMap.get(v.b.nicId) : null;
       const aDev = this.deviceMap.get(v.a.deviceId);
       const bDev = this.deviceMap.get(v.b.deviceId);
-      out.push({
-        id: 'verbs-lab-a', deviceId: aDev?.id || '', label: `Verbs Lab A（${aDev?.label ?? ''} / ${aNic?.label ?? v.a.nicLabel}）`,
-        qpNum: v.a.qpNum, destQpn: v.a.destQpn, state: v.a.state, qpType: v.a.qpType,
-        txGbps: aDev ? this.getDeviceMetric(aDev.id).txGbps : 0, alpha: 0.25, ccti: 0,
-      });
-      out.push({
-        id: 'verbs-lab-b', deviceId: bDev?.id || '', label: `Verbs Lab B（${bDev?.label ?? ''} / ${bNic?.label ?? v.b.nicLabel}）`,
-        qpNum: v.b.qpNum, destQpn: v.b.destQpn, state: v.b.state, qpType: v.b.qpType,
-        txGbps: bDev ? this.getDeviceMetric(bDev.id).txGbps : 0, alpha: 0.25, ccti: 0,
-      });
+      if (aDev && aNic && aNic.kind === 'nic') {
+        out.push({
+          id: 'verbs-lab-a', deviceId: aDev.id, label: `Verbs Lab A（${aDev.label} / ${aNic.label}）`,
+          qpNum: v.a.qpNum, destQpn: v.a.destQpn, state: v.a.state, qpType: v.a.qpType,
+          txGbps: this.getDeviceMetric(aDev.id).txGbps, alpha: 0.25, ccti: 0,
+        });
+      }
+      if (bDev && bNic && bNic.kind === 'nic') {
+        out.push({
+          id: 'verbs-lab-b', deviceId: bDev.id, label: `Verbs Lab B（${bDev.label} / ${bNic.label}）`,
+          qpNum: v.b.qpNum, destQpn: v.b.destQpn, state: v.b.state, qpType: v.b.qpType,
+          txGbps: this.getDeviceMetric(bDev.id).txGbps, alpha: 0.25, ccti: 0,
+        });
+      }
     }
     for (const f of this.flows) {
       if (!f.active || f.group.status !== 'active') continue;
@@ -6075,7 +6087,7 @@ export class SimEngine implements ISimEngine {
     };
   }
 
-  verbsResetAll(): void {
+  verbsResetAll(opts?: { silent?: boolean }): void {
     const devs = this.topology.devices;
     // Preserve explicit endpoints from setVerbsEndpoints if still valid
     let aId: string | undefined = this.verbsEndpointIds?.aId;
@@ -6138,7 +6150,7 @@ export class SimEngine implements ISimEngine {
     this.verbsRecoveryPending = false;
     const la = this.deviceMap.get(aId!)?.label ?? aId;
     const lb = this.deviceMap.get(bId!)?.label ?? bId;
-    this.logEvent('verbs', 'info', `Verbs 实验台已重置：A=${la}（NIC ${a.nicLabel}, QPN=${a.qpNum}） ↔ B=${lb}（NIC ${b.nicLabel}, QPN=${b.qpNum}）`,
+    if (!opts?.silent) this.logEvent('verbs', 'info', `Verbs 实验台已重置：A=${la}（NIC ${a.nicLabel}, QPN=${a.qpNum}） ↔ B=${lb}（NIC ${b.nicLabel}, QPN=${b.qpNum}）`,
       '初始状态：两端 QP=RESET（新建 QP 默认 RESET）、未做 OOB 交换；A 预投 8 个 Recv WQE、B 故意预投 0 个 Recv WQE（可直接体验 RNR NAK！）；MR 已注册 64MB，CQ depth=16 默认自动 poll。标准点火流程：SM 就绪 → OOB 交换 → 两端 RESET→INIT→RTR→RTS → B 投递 Recv → 发送 Write with Imm。');
   }
 

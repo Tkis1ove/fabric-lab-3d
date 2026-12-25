@@ -21,7 +21,10 @@ import { AudioSystem } from './audio';
 import { storage } from './storage';
 import * as topo from './sim/topology';
 import { MISSIONS, stripMissionOrdinal } from './content/missions';
-import { heroPartKeyForDevice } from './content/explodedParts';
+import { heroPartKeyForDevice, variantKeyForDeviceModel, explodeLayerKeysForDevice, getExplodedPartSpec } from './content/explodedParts';
+import { LESSONS, LESSON_DONE_STORAGE_KEY, PRACTICE_MASTERY_STORAGE_KEY, buildLessonTopology, evaluateLessonCondition, getLessonById } from './content/lessons';
+import type { LessonAction, LessonEvalContext } from './content/lessons';
+import type { LessonRuntimeSnapshot, PracticeMasteryEntry } from './model';
 
 const SAVE_KEY = 'fabric-lab-progress-v1';
 const TOPOLOGY_SLOTS_KEY = 'fabric-lab-topologies-v1';
@@ -248,6 +251,13 @@ export class GameController implements IGameController {
   };
   private linkSpec: { speedGbps?: number; lanes?: number; pcieGen?: 4 | 5 | 6 | 7 } = {};
   private linkSpecSpeedExplicit = false;
+  private lessonState: { active: boolean; lessonId: string | null; stepIndex: number; completedLesson: boolean } = { active: false, lessonId: null, stepIndex: 0, completedLesson: false };
+  private completedLessonsSet = new Set<string>(storage.get<string[]>(LESSON_DONE_STORAGE_KEY, []));
+  private lessonTargets: Record<string, string> = {};
+  private lessonSignals: Record<string, number> = {};
+  private lessonCliHistory: string[] = [];
+  private lessonCheckAccum = 0;
+  private practiceMastery: Record<string, PracticeMasteryEntry> = storage.get<Record<string, PracticeMasteryEntry>>(PRACTICE_MASTERY_STORAGE_KEY, {});
   private explodeState: UiSnapshot['explode'] = { deviceId: null, open: false, amount: 0, partKey: null };
 
   private undoStack: string[] = [];
@@ -359,6 +369,14 @@ export class GameController implements IGameController {
       }
     }
 
+    if (this.lessonState.active) {
+      this.lessonCheckAccum += dtRealSec;
+      if (this.lessonCheckAccum >= 0.2) {
+        this.lessonCheckAccum = 0;
+        this.checkLessonProgress();
+      }
+    }
+
     if (this.validation.active) {
       this.validation.elapsed += dtRealSec;
       this.validation.progress = Math.min(1, this.validation.elapsed / Math.max(0.5, this.validation.duration));
@@ -432,6 +450,7 @@ export class GameController implements IGameController {
     this.sceneUi.soloFlowId = this.soloFlowId;
     this.sceneUi.particleFlowScale = (this.simPaused || this.fsm.state === 'paused') ? 0 : this.timeScale;
     this.sceneUi.followSoloParticle = this.followSoloParticle && Boolean(this.soloFlowId);
+    this.sceneUi.coachFocusDeviceIds = this.computeLessonFocusIds();
     this.scene.render(dtRealSec, this.engine.getRenderState(), this.sceneUi);
   }
 
@@ -474,6 +493,7 @@ export class GameController implements IGameController {
     this.selection.pendingConnectSourceId = null;
     this.selection.chasePacketId = null;
     this.selection.focusHostId = null;
+    this.engine.verbsResetAll({ silent: true });
     this.lastPacketCache = null;
     this.lastValidationMetrics = null;
     this.benchmarkRows = [];
@@ -1885,6 +1905,8 @@ export class GameController implements IGameController {
 
   startP2p = (opts: P2pStartOptions): { ok: boolean; message: string; flowId?: string } => {
     const r = this.engine.startP2p(opts);
+    if (r.ok) this.lessonSignals.p2pStarted = (this.lessonSignals.p2pStarted ?? 0) + 1;
+    else if (/SM|LID|LFT/.test(r.message)) this.lessonSignals.p2pBlockedBySm = (this.lessonSignals.p2pBlockedBySm ?? 0) + 1;
     if (!r.ok) {
       this.audio.sfx('error');
       this.pushToast(r.message, 'error');
@@ -1909,6 +1931,7 @@ export class GameController implements IGameController {
 
   startCollective = (opts?: CollectiveStartOptions): { ok: boolean; message: string } => {
     const r = this.engine.startCollective(opts);
+    if (r.ok) this.lessonSignals.collectiveStarts = (this.lessonSignals.collectiveStarts ?? 0) + 1;
     if (!r.ok) {
       this.audio.sfx('error');
       this.pushToast(r.message, 'error');
@@ -2028,13 +2051,19 @@ export class GameController implements IGameController {
 
   /* ===================== CLI / hints / misc ===================== */
 
-  runCli = (command: string): string => this.engine.runCli(command);
+  runCli = (command: string): string => {
+    this.lessonCliHistory.push(command);
+    if (this.lessonCliHistory.length > 20) this.lessonCliHistory.shift();
+    return this.engine.runCli(command);
+  };
 
   clearEvents = (): void => { this.engine.clearEvents(); this.emit(); };
 
   pushTerminalCommand = (cmd: string): void => {
     const clean = cmd.trim();
     if (!clean) return;
+    this.lessonCliHistory.push(clean);
+    if (this.lessonCliHistory.length > 20) this.lessonCliHistory.shift();
     let output = '';
     try { output = this.engine.runCli(clean); } catch (err) { output = `命令执行异常：${String(err)}`; }
     this.terminalHistory = [...this.terminalHistory.slice(-59), { cmd: clean, output }];
@@ -2312,6 +2341,8 @@ export class GameController implements IGameController {
       soloFlowPath: this.soloFlowId ? this.buildSoloFlowPath() : null,
       followSoloParticle: this.followSoloParticle && Boolean(this.soloFlowId),
       heroParticle: this.scene.getHeroParticleTelemetry?.() ?? null,
+      lesson: { ...this.lessonState, completedLessons: [...this.completedLessonsSet] },
+      practiceMastery: { ...this.practiceMastery },
       deviceDetail: this.selection.deviceId ? this.buildDeviceDetail(this.selection.deviceId) : null,
       linkDetail: this.selection.linkId ? this.buildLinkDetail(this.selection.linkId) : null,
       packetDetail,
@@ -2336,6 +2367,349 @@ export class GameController implements IGameController {
 
     for (const fn of this.listeners) {
       try { fn(); } catch { /* isolate listener failure */ }
+    }
+  }
+
+  /* ===================== Hands-on Curriculum (Learn by Doing) ===================== */
+
+  private emitOpenPanel(side: 'left' | 'right', tab: string): void {
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('fl-open-panel', { detail: { side, tab } }));
+    }
+  }
+
+  private resolveLessonTarget(key: string): string | undefined {
+    return this.lessonTargets[key] ?? (this.topology.devices.some((d) => d.id === key) ? key : undefined);
+  }
+
+  private computeLessonFocusIds(): string[] {
+    if (!this.lessonState.active || this.lessonState.completedLesson || !this.lessonState.lessonId) return [];
+    const def = getLessonById(this.lessonState.lessonId);
+    const step = def?.steps[this.lessonState.stepIndex];
+    if (!step?.focus) return [];
+    const out: string[] = [];
+    for (const k of step.focus) {
+      const id = this.resolveLessonTarget(k);
+      if (id && !out.includes(id)) out.push(id);
+    }
+    return out;
+  }
+
+  private buildLessonEvalContext(): LessonEvalContext {
+    const rs = this.engine.getRenderState();
+    let selectedExplodePartName = '';
+    if (this.explodeState.partKey) {
+      const dev = this.topology.devices.find((d) => d.id === (this.explodeState.deviceId ?? this.selection.deviceId)) ?? this.topology.devices[0];
+      if (dev) {
+        try { selectedExplodePartName = getExplodedPartSpec(variantKeyForDeviceModel(dev, this.topology), this.explodeState.partKey).name; }
+        catch { selectedExplodePartName = this.explodeState.partKey; }
+      }
+    }
+    return {
+      targets: this.lessonTargets,
+      devices: this.topology.devices,
+      links: this.topology.links,
+      policy: this.topology.policy,
+      deviceMetrics: rs.deviceMetrics,
+      linkMetrics: rs.linkMetrics,
+      selection: { deviceId: this.selection.deviceId, linkId: this.selection.linkId, packetId: this.selection.packetId },
+      explode: { open: this.explodeState.open, partKey: this.explodeState.partKey, deviceId: this.explodeState.deviceId },
+      selectedExplodePartName,
+      simPaused: this.simPaused,
+      stats: this.engine.getStats(),
+      flows: this.engine.getFlows(),
+      flowVisuals: rs.flowVisuals || [],
+      flags: { ...this.engine.getFlags(), ...this.localFlags },
+      verbs: this.engine.getVerbsState(),
+      cliHistory: this.lessonCliHistory,
+      signals: {
+        ...this.lessonSignals,
+        __soloFlow: this.soloFlowId ? 1 : 0,
+        __followCamera: this.followSoloParticle ? 1 : 0,
+      },
+    };
+  }
+
+  private checkLessonProgress(): void {
+    if (!this.lessonState.active || !this.lessonState.lessonId) return;
+    // Latch first observation of PFC pause so momentary XOFF pulses are never missed between 200ms UI checks
+    const rs = this.engine.getRenderState();
+    if (Object.values(rs.linkMetrics).some((m) => m.abPaused || m.baPaused)) this.lessonSignals.pfcSeen = 1;
+
+    if (this.lessonState.completedLesson) return;
+    const def = getLessonById(this.lessonState.lessonId);
+    if (!def) return;
+
+    let advanced = false;
+    while (this.lessonState.stepIndex < def.steps.length) {
+      const step = def.steps[this.lessonState.stepIndex];
+      if (!evaluateLessonCondition(step.condition, this.buildLessonEvalContext())) break;
+      this.lessonState.stepIndex++;
+      advanced = true;
+    }
+
+    if (this.lessonState.stepIndex >= def.steps.length) {
+      this.completeCurrentLesson(def.id);
+      return;
+    }
+    if (advanced) {
+      this.audio.sfx('pickup');
+      this.emit();
+    }
+  }
+
+  private completeCurrentLesson(lessonId: string): void {
+    const def = getLessonById(lessonId);
+    if (!def) return;
+    this.lessonState.completedLesson = true;
+    this.lessonState.stepIndex = def.steps.length;
+    this.completedLessonsSet.add(lessonId);
+    storage.set(LESSON_DONE_STORAGE_KEY, [...this.completedLessonsSet]);
+    const nowIso = new Date().toISOString();
+    for (const secId of def.encyclopediaIds) {
+      this.practiceMastery[secId] = { lessonId: def.id, title: def.title, takeaways: def.knowledgeGained, masteredAt: nowIso };
+    }
+    storage.set(PRACTICE_MASTERY_STORAGE_KEY, this.practiceMastery);
+    this.audio.sfx('pickup');
+    this.emit();
+  }
+
+  startLesson = (lessonId: string): void => {
+    const def = getLessonById(lessonId);
+    if (!def) return;
+    if (this.fsm.state === 'gameover') this.closeResult();
+    if (this.fsm.state === 'paused') this.resumeGame();
+    if (this.fsm.state !== 'playing') this.transition('playing');
+    this.resultModal = null;
+    this.stopAllTraffic();
+
+    const built = buildLessonTopology(lessonId);
+    this.lessonTargets = built.targets;
+    this.loadTopologyIntoWorld(built.topology, true);
+    this.mode = 'sandbox';
+    Object.assign(this.topology.policy, def.policyDefaults ?? {});
+    Object.assign(this.engine.topology.policy, def.policyDefaults ?? {});
+
+    if (def.needsSmDown) {
+      const ext = this.engine as unknown as { forceIbSubnetDown?: () => void };
+      if (ext.forceIbSubnetDown) ext.forceIbSubnetDown();
+      for (const d of this.topology.devices) if (d.kind === 'nic' || d.kind === 'ibLeaf' || d.kind === 'ibSpine') d.lid = 0xffff;
+      this.engine.setTopology(this.topology, { preservePolicy: true });
+      const ext2 = this.engine as unknown as { forceIbSubnetDown?: () => void };
+      if (ext2.forceIbSubnetDown) ext2.forceIbSubnetDown();
+    }
+    this.bumpTopologyMeta();
+
+    if (def.setupVerbsEndpoints) {
+      const nicA = this.resolveLessonTarget('nicA') ?? this.topology.devices.find((d) => d.kind === 'nic')?.id;
+      const nicB = this.resolveLessonTarget('nicB') ?? this.topology.devices.filter((d) => d.kind === 'nic')[1]?.id;
+      if (nicA && nicB) {
+        this.engine.setVerbsEndpoints(nicA, nicB);
+        this.engine.verbsResetAll();
+      }
+    }
+
+    this.heatmapMode = 'flow';
+    this.simPaused = false;
+    this.timeScale = 1;
+    this.autoRotate = false;
+    this.scene.setAutoRotate(false);
+    this.lessonSignals = {};
+    this.lessonCliHistory = [];
+    this.lessonCheckAccum = 0;
+    this.lessonState = { active: true, lessonId, stepIndex: 0, completedLesson: false };
+
+    if (lessonId === 'lab-08-ib-clos') this.runSmSweep();
+    if (this.topology.devices.length <= 2 && typeof this.scene.focusDeviceGroup === 'function') {
+      this.scene.focusDeviceGroup(this.topology.devices.map((d) => d.id));
+    }
+    this.checkLessonProgress();
+    this.emit();
+    this.emitOpenPanel('left', 'traffic');
+    this.emitOpenPanel('right', def.initialRightTab ?? 'inspect');
+  };
+
+  exitLesson = (): void => {
+    this.lessonState.active = false;
+    this.sceneUi.coachFocusDeviceIds = [];
+    this.emit();
+  };
+
+  runLessonPrimaryAction = (): void => {
+    if (!this.lessonState.active || this.lessonState.completedLesson || !this.lessonState.lessonId) return;
+    const def = getLessonById(this.lessonState.lessonId);
+    const step = def?.steps[this.lessonState.stepIndex];
+    if (step?.action) this.executeLessonAction(step.action);
+    this.checkLessonProgress();
+    this.emit();
+  };
+
+  runLessonSecondaryAction = (): void => {
+    if (!this.lessonState.active || this.lessonState.completedLesson || !this.lessonState.lessonId) return;
+    const def = getLessonById(this.lessonState.lessonId);
+    const step = def?.steps[this.lessonState.stepIndex];
+    if (step?.secondary) {
+      this.executeLessonAction(step.secondary.action);
+      this.checkLessonProgress();
+      this.emit();
+    }
+  };
+
+  skipLessonStep = (): void => {
+    if (!this.lessonState.active || this.lessonState.completedLesson || !this.lessonState.lessonId) return;
+    const def = getLessonById(this.lessonState.lessonId);
+    if (!def) return;
+    this.lessonState.stepIndex++;
+    if (this.lessonState.stepIndex >= def.steps.length) this.completeCurrentLesson(def.id);
+    else this.emit();
+  };
+
+  private executeLessonAction(action: LessonAction): void {
+    const t = (k: string): string | undefined => this.resolveLessonTarget(k);
+    switch (action.type) {
+      case 'selectTarget': {
+        const id = t(action.target);
+        if (id) { this.selectDevice(id); this.emitOpenPanel('right', 'inspect'); }
+        break;
+      }
+      case 'openExplodeOnTarget': {
+        const id = t(action.target);
+        if (id) {
+          this.selectDevice(id);
+          if (!this.explodeState.open || this.explodeState.deviceId !== id) this.toggleExplode(id);
+        }
+        break;
+      }
+      case 'selectPartKeyword': {
+        const id = t(action.target);
+        const dev = id ? this.topology.devices.find((d) => d.id === id) : undefined;
+        if (dev) {
+          if (!this.explodeState.open || this.explodeState.deviceId !== dev.id) {
+            this.selectDevice(dev.id);
+            this.toggleExplode(dev.id);
+          }
+          const vKey = variantKeyForDeviceModel(dev, this.topology);
+          const keys = explodeLayerKeysForDevice(dev, this.topology);
+          const match = keys.find((k) => getExplodedPartSpec(vKey, k).name.includes(action.keyword)) ?? keys[0];
+          if (match) this.selectExplodePart(match);
+        }
+        break;
+      }
+      case 'connectTargets': {
+        const a = t(action.a), b = t(action.b);
+        if (a && b) this.connectDevices(a, b, action.medium ? { medium: action.medium } : undefined);
+        break;
+      }
+      case 'connectNicsToSwitch': {
+        const swId = t(action.switchTarget);
+        const med: LinkMedium = this.topology.policy.fabric === 'ib' ? 'ib' : 'eth';
+        if (swId) for (const nk of action.nicTargets) {
+          const nid = t(nk);
+          if (nid) this.connectDevices(nid, swId, { medium: med });
+        }
+        break;
+      }
+      case 'startP2pBetween': {
+        const a = t(action.src), b = t(action.dst);
+        if (a && b) this.startP2p({ srcId: a, dstId: b, opcode: 'RDMA_WRITE', continuous: true, mb: 64 });
+        break;
+      }
+      case 'setPolicy': {
+        this.updatePolicy(action.patch);
+        if (action.restartFlowBetween) {
+          const [sa, sb] = action.restartFlowBetween;
+          const a = t(sa), b = t(sb);
+          this.stopAllTraffic();
+          if (a && b) this.startP2p({ srcId: a, dstId: b, opcode: 'RDMA_WRITE', continuous: true, mb: 64 });
+        }
+        break;
+      }
+      case 'setSimPaused':
+        this.setSimPaused(action.paused);
+        break;
+      case 'runSmSweep':
+        this.runSmSweep();
+        break;
+      case 'inspectLinkBetween': {
+        const a = t(action.a), b = t(action.b);
+        const link = this.topology.links.find((l) => (l.a === a && l.b === b) || (l.a === b && l.b === a));
+        if (link) { this.selectLink(link.id); this.emitOpenPanel('right', 'inspect'); }
+        break;
+      }
+      case 'inspectTargetSwitch': {
+        const id = t(action.target);
+        if (id) { this.selectDevice(id); this.emitOpenPanel('right', 'inspect'); }
+        break;
+      }
+      case 'runCli':
+        this.runCli(action.command);
+        break;
+      case 'soloFirstFlow': {
+        if (!this.soloFlowId) {
+          const active = this.engine.getFlows().find((f) => f.status === 'active') ?? this.engine.getRenderState().flowVisuals[0];
+          if (active) this.toggleSoloFlow(active.id);
+        }
+        break;
+      }
+      case 'enableFollowCamera': {
+        if (!this.soloFlowId) {
+          const active = this.engine.getFlows().find((f) => f.status === 'active');
+          if (active) this.toggleSoloFlow(active.id);
+        }
+        this.setFollowSoloParticle(true);
+        break;
+      }
+      case 'captureFlowPacket':
+        this.inspectFlowPacket(null);
+        break;
+      case 'startIncastDemo': {
+        this.stopAllTraffic();
+        this.updatePolicy({ pfcEnabled: true, ecnEnabled: false, ccEnabled: false, cnpBlocked: false, xoffMb: 0.8, xonMb: 0.4 });
+        const dst = t('dstGpu');
+        const srcKeys = Object.keys(this.lessonTargets).filter((k) => k.startsWith('srcGpu')).sort();
+        if (dst) {
+          for (const sk of srcKeys) {
+            const sid = t(sk);
+            if (sid && sid !== dst) this.startP2p({ srcId: sid, dstId: dst, opcode: 'RDMA_WRITE', continuous: true, mb: 128 });
+          }
+        }
+        this.setTimeScale(4);
+        break;
+      }
+      case 'verbsOob':
+        if (!this.engine.getVerbsState().oobExchanged) this.verbsOobExchange('oob');
+        break;
+      case 'verbsBringBothRts': {
+        const v0 = this.engine.getVerbsState();
+        if (v0.a.state !== 'RTS') this.verbsModifyQp('a', 'INIT');
+        if (v0.b.state !== 'RTS') this.verbsModifyQp('b', 'INIT');
+        if (!this.engine.getVerbsState().oobExchanged) this.verbsOobExchange('oob');
+        this.verbsModifyQp('a', 'RTR');
+        this.verbsModifyQp('b', 'RTR');
+        this.verbsModifyQp('a', 'RTS');
+        this.verbsModifyQp('b', 'RTS');
+        break;
+      }
+      case 'verbsPostRecv':
+        this.verbsPostRecv('b', 8);
+        break;
+      case 'verbsWriteImm':
+        this.verbsUpdateConfig({ signaled: true });
+        this.verbsSend('RDMA_WRITE_IMM');
+        this.engine.verbsPollCq('a');
+        this.engine.verbsPollCq('b');
+        break;
+      case 'startCollective': {
+        const algo = action.algo ?? this.topology.policy.collectiveAlgo;
+        this.updatePolicy({ collectiveAlgo: algo, ...(algo === 'nvls' ? { nvls: true } : {}) });
+        this.startCollective({ algo });
+        break;
+      }
+      case 'setCollectiveAlgo':
+        this.updatePolicy({ collectiveAlgo: action.algo, ...(action.algo === 'nvls' ? { nvls: true } : {}) });
+        break;
+      default:
+        break;
     }
   }
 

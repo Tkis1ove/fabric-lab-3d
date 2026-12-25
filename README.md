@@ -16,6 +16,14 @@
 | **RoCEv2 PFC / DCQCN 拥塞风暴** | **单机 HGX 与 NVLS 集合通信** |
 | ![PFC 拥塞与 DCQCN](./docs/screenshots/04-m4-congestion.png) | ![HGX NVLS 集合通信](./docs/screenshots/02-hgx-nvlink.png) |
 
+**动手研习之路（Learn by Doing）· 不用先读百科：从一块 GPU 起步，一课只学一个组件，做会一课点亮一页百科图鉴**
+
+| 第 1 课：画面里只有一块 GPU（教练卡一两句引导 + 金色信标，手动操作或点按钮均可过关） | 亲手拆开 GPU 找到 HBM 显存层 |
+| :---: | :---: |
+| ![第 1 课单 GPU 起步](./docs/screenshots/12-learn-single-gpu.png) | ![拆解 GPU 学 HBM](./docs/screenshots/13-learn-gpu-exploded-hbm.png) |
+| **学习地图：11 课循序进阶，也可自由跳课** | **学完自动点亮百科：心得置顶、原文变选读、目录标「✓ 已实践」** |
+| ![研习学习地图](./docs/screenshots/14-lesson-map.png) | ![百科实践掌握点亮](./docs/screenshots/15-handbook-practice-mastery.png) |
+
 **彩色流线 + 线上圆点流 · 一条专属色细线，光珠沿线从源流向目的，一看就懂数据怎么流**
 
 | 单流彩色流线与圆点流（干净细线，无多余环框/杂饰） | 「跟随粒子镜头」跟拍光珠沿流线移动 |
@@ -46,6 +54,7 @@
 
 ## 游戏目标与玩法
 
+- **动手研习之路（Learn by Doing，11 课循序进阶）**：彻底告别“先啃完百科长文才能开始玩”。标题页第一主入口「从一块 GPU 开始」，第 1 课画面里**只有 1 块 GPU**，随后逐课叠加 PCIe 连线、CPU/DRAM 绕路与 ACS、PCIe Switch、NIC/HCA、Leaf 交换机、IB SM/LID/LFT、Leaf-Spine 多跳、PFC/ECN/DCQCN 拥塞控制、RDMA QP/Verbs 到 NCCL NVLS。每课只生成当前所需极简拓扑，镜头自动对焦目标硬件，上方悬浮金色小菱形信标（不画地面圈）；底部浮动「教练卡」每步只有一两句人话提示并内嵌操作按钮，**自己手动在 3D 或面板里操作同样判定过关**（条件全部读取真实仿真状态），永远支持跳过本步、重学本课、学习地图自由跳课或一键退出自由探索。每通关一课弹出「实践毕业」心得卡，并把对应百科章节写入 `localStorage` 持久化的 `practiceMastery`：百科目录出现绿色「✓ 已实践」徽章，章节顶部展示你亲手验证的要点卡片、提示原文为选读（未点亮的硬件章节也提供「去动手掌握本章」直达按钮）。顺带修正了 IB 仿真门禁一致性：SM 未就绪（无有效 LID/LFT）时跨机新数据流在寻路入口即被拦截并明确提示运行 SM，不再绕过 LFT 直接发包。
 - **8 个递进任务关卡**：从单机 PCIe P2P 门禁、GPUDirect RDMA 路径、RDMA QP 建连与 RNR/权限错误，到 PFC/DCQCN 拥塞、ECMP 哈希碰撞、Fail-slow 慢链路诊断、在网计算（NVLS/SHARP），最后到预算约束下 DIY 32 GPU 骨干网络。
 - **自由拓扑沙盒**：添加/拖拽/连接 GPU、CPU/RC、PCIe Switch、NVSwitch、HCA/NIC、IB/以太网 Leaf/Spine、存储、Subnet Manager；一键生成 Clos、Rail-Clos、Rail-only、三层 Fat-tree、Dragonfly、Torus、背靠背拓扑；支持撤销/重做、本地多存档、JSON 导入导出；连线时有固定悬浮源提示与 A→光标 3D 预览线，选中已有链路可直接改速率（也可在右侧链路检查改），制式混接体检项提供一键局部统一修复。
 - **RDMA Verbs 实验台**：真实模拟 `PD/MR/QP/CQ`、权限多重闸门、`RESET→INIT→RTR→RTS`、OOB / RDMA-CM 名片交换、WQE/DBR/UAR Doorbell、Inline、纯 Write 不消耗接收 WQE、Write+Imm 的 `imm_data`、RNR/超时/访问权限重试、QP `ERR` 冲刷与恢复、手动/自动/事件 CQ 与 CQ Overrun。
@@ -71,11 +80,12 @@ npm run preview      # 预览构建产物
 自检与测试：
 
 ```bash
-npm test                    # 57 项单元测试（协议关卡、百科 SVG、爆炸拆解、按流配色与单流、通道粒子/PFC 优先级隔离、抓包与 SM 状态，纯 Node）
+npm test                    # 61 项单元测试（协议关卡、百科 SVG、爆炸拆解、按流配色与单流、通道粒子/PFC 隔离、抓包与 SM 状态、11 课自动通关与点亮持久化，纯 Node）
 npm run verify              # 三态冒烟、画布非黑、W/D 方向断言、零控制台报错（需先 npm run build）
 npm run verify:full         # 全流程浏览器 E2E：36 项真实 UI/六态/任务/Verbs/终端/DIY/百科/缩放断言与多状态截图
 npm run verify:channels     # 彩色流线+圆点流专项 E2E：21 项细线挂载/圆点在线/暂停冻结/倍速/无缝绕圈/跟拍/点线单流/点圆点抓包/并行净距/PFC 圆点刹停与线段染色断言
 npm run verify:ux           # 试玩体验回归 E2E：35 项导览/PCIe 封装/字节条排版/身份卡/拆解详情/Esc 状态保持/M3 首屏与 M4/M6/M8 闭环/链路速率编辑/连线预览线/制式一键修复/颜色图例断言
+npm run verify:lessons      # 动手研习之路专项 E2E：18 项单 GPU 极简场景、真鼠标点 3D GPU 过关、拆解选 HBM、百科「已实践」点亮、自由跳课 SM 扫描分配 LID、刷新持久化断言
 ```
 
 > 浏览器自检脚本会自动查找本机 Playwright 缓存的 Chromium 或系统 Chrome / Edge（也可先执行 `npx playwright install chromium` 安装自带 Chromium）。所有游戏模型与音效均由代码程序化生成，开箱即玩，无需外部素材下载。
@@ -117,7 +127,7 @@ npm run deploy:pages -- --no-build  # 跳过构建，直接发布当前已有的
 
 ## 已验证的测试与性能基线
 
-- **单元测试**：`tests/protocol.spec.ts`（拓扑不变量、带宽精确公式、IB/RoCEv1/v2/CNP/PFC 字节布局、纯 Write 不耗 RQ、RNR 重试耗尽进 ERR 再恢复、错 rkey 访问权限错误）+ `tests/missions.spec.ts`（8 关全部“初始基线无法过关、参考解可拿星通关”，外加“关 PFC 取巧”和“无重排盲目喷洒”反取巧断言、状态机、DIY 撤销重做/存档/导入导出、CLI 与百科全部快捷命令）+ `tests/encyclopedia.spec.ts`（25 篇章节结构、12 篇硬件图鉴覆盖全部 `DeviceKind`、`related` 零死链、零 ASCII 图、17 张 SVG 插画同时挂载全局 ID 唯一且引用完整）。再加 `tests/exploded.spec.ts`（爆炸分层顺序与合拢包围盒等价、全部部件百科定位关键词在正文段落中真实命中、控制器拆解状态机与自动复位）。再加 `tests/flow-colors.spec.ts`（并发点对点流颜色互不相同、`flowVisuals` 路径合法且与 token `flowId` 对应、默认按流着色与单流聚焦互斥清理逻辑）+ `tests/channel-flow.spec.ts`（跟随粒子镜头开关与 `SceneUiState` 同步、退出单流/停流自动复位、`particleFlowScale` 随倍速与暂停变化、`computeSegmentPace` PFC 优先级/方向隔离、IB 信用节流、链路 down 与拥塞减速、流优先级与主粒子遥测快照透传、`stripMissionOrdinal`、`inspectFlowPacket` 真实抓包、`markHeaderInspected` 里程碑、IB 待 SM 正常初始态与同轨配对）。共 **57/57 通过**。
+- **单元测试**：`tests/protocol.spec.ts`（拓扑不变量、带宽精确公式、IB/RoCEv1/v2/CNP/PFC 字节布局、纯 Write 不耗 RQ、RNR 重试耗尽进 ERR 再恢复、错 rkey 访问权限错误）+ `tests/missions.spec.ts`（8 关全部“初始基线无法过关、参考解可拿星通关”，外加“关 PFC 取巧”和“无重排盲目喷洒”反取巧断言、状态机、DIY 撤销重做/存档/导入导出、CLI 与百科全部快捷命令）+ `tests/encyclopedia.spec.ts`（25 篇章节结构、12 篇硬件图鉴覆盖全部 `DeviceKind`、`related` 零死链、零 ASCII 图、17 张 SVG 插画同时挂载全局 ID 唯一且引用完整）。再加 `tests/exploded.spec.ts`（爆炸分层顺序与合拢包围盒等价、全部部件百科定位关键词在正文段落中真实命中、控制器拆解状态机与自动复位）。再加 `tests/flow-colors.spec.ts`（并发点对点流颜色互不相同、`flowVisuals` 路径合法且与 token `flowId` 对应、默认按流着色与单流聚焦互斥清理逻辑）+ `tests/channel-flow.spec.ts`（跟随粒子镜头开关与 `SceneUiState` 同步、退出单流/停流自动复位、`particleFlowScale` 随倍速与暂停变化、`computeSegmentPace` PFC 优先级/方向隔离、IB 信用节流、链路 down 与拥塞减速、流优先级与主粒子遥测快照透传、`stripMissionOrdinal`、`inspectFlowPacket` 真实抓包、`markHeaderInspected` 里程碑、IB 待 SM 正常初始态与同轨配对）+ `tests/lessons.spec.ts`（11 课定义与百科 ID 合法性、各课极简拓扑 `validateTopology` 零 error、纯条件求值器单测、11 课全部经教练卡主操作自动循环通关并写入与重读 `practiceMastery` 持久化）。共 **61/61 通过**。
 - **浏览器验证路径**：Playwright + Chromium，在真实 GPU **Intel Arc B390（ANGLE D3D11）** 上验证；官方 `verify-game.mjs` 与全流程 `verify-full.mjs` 均为 **0 控制台错误、0 未捕获异常、0 HTTP 404/5xx**。
 - **代表性性能**（精修模型后在 Intel Arc B390 上实测 High 画质）：标题实时场景约 38 draw calls / 12.2 万三角形；HGX 单机沙盒约 28 draw calls / 4.2 万三角形；NVL72 72 卡全景约 28 draw calls / 35.3 万三角形 / **144 FPS**；繁忙 Rail 集群 Ring 压测约 **144 FPS**、33 draw calls / 约 11.7 万三角形。同时支持 Low / Medium / High 画质降级。
 

@@ -133,7 +133,7 @@ export interface ISimEngine {
   verbsSetFault(kind: VerbFaultKind, enabled: boolean): void;
   verbsPollCq(side: 'a' | 'b'): CqeRecord[];
   verbsSend(opcode: VerbOpcode): { ok: boolean; message: string };
-  verbsResetAll(): void;
+  verbsResetAll(opts?: { silent?: boolean }): void;
   getVerbsState(): VerbsLabState;
 
   // Flags, CLI and teardown
@@ -154,6 +154,7 @@ export interface ISceneManager {
   dispose(): void;
   setQuality(quality: Quality): void;
   focusDevice(id: string): void;
+  focusDeviceGroup(ids: string[]): void;
   focusLink(id: string): void;
   focusOverview(): void;
   focusHost(hostId: string | null): void;
@@ -228,6 +229,11 @@ export interface IGameController {
   selectExplodePart: (partKey: string | null) => void;
   toggleSoloFlow: (flowId: string | null) => void;
   setFollowSoloParticle: (on: boolean) => void;
+  startLesson: (lessonId: string) => void;
+  exitLesson: () => void;
+  runLessonPrimaryAction: () => void;
+  runLessonSecondaryAction: () => void;
+  skipLessonStep: () => void;
   focusDevice: (id: string) => void;
   focusLink: (id: string) => void;
   focusOverview: () => void;

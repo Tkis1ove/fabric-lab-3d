@@ -31,6 +31,9 @@ export interface UiContextValue {
   handbookHighlight: string | null
   openHandbook: (sectionId?: string | null, highlightKeyword?: string | null) => void
   closeHandbook: () => void
+  lessonMapOpen: boolean
+  openLessonMap: () => void
+  closeLessonMap: () => void
   terminalOpen: boolean
   setTerminalOpen: (open: boolean) => void
   shortcutsOpen: boolean

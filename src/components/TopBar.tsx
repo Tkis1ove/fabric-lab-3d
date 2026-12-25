@@ -3,6 +3,7 @@ import {
   BookOpen,
   Compass,
   Crosshair,
+  GraduationCap,
   Keyboard,
   Layers,
   Maximize2,
@@ -21,6 +22,7 @@ import {
   VolumeX,
 } from 'lucide-react'
 import { MISSIONS, stripMissionOrdinal } from '@/game/content/missions'
+import { getLessonById } from '@/game/content/lessons'
 import type { HeatmapMode, LayerVisibility, MissionDefinition, Quality } from '@/game/model'
 import { formatSimTime, toggleFullscreen } from './format'
 import { useUi } from './uiContext'
@@ -47,7 +49,8 @@ const HEATMAP_ITEMS: { value: HeatmapMode; label: string }[] = [
 ]
 
 export default function TopBar() {
-  const { controller, snapshot, setPresetOpen, openHandbook, terminalOpen, setTerminalOpen, openLeft, leftOpen, leftTab, setShortcutsOpen } = useUi()
+  const { controller, snapshot, setPresetOpen, openHandbook, openLessonMap, terminalOpen, setTerminalOpen, openLeft, leftOpen, leftTab, setShortcutsOpen } = useUi()
+  const activeLessonDef = snapshot.lesson?.active ? getLessonById(snapshot.lesson.lessonId) : undefined
   const [layerOpen, setLayerOpen] = useState(false)
   const [tutorialConfirmOpen, setTutorialConfirmOpen] = useState(false)
   const [fullscreen, setFullscreen] = useState(Boolean(document.fullscreenElement))
@@ -110,6 +113,8 @@ export default function TopBar() {
             >
               第 {missionDef?.index ?? '—'} 关 · {missionDef ? stripMissionOrdinal(missionDef.title) : snapshot.mission.missionId}
             </em>
+          ) : activeLessonDef ? (
+            <em className="fl-mode-badge" style={{ color: '#38f2d0', borderColor: 'rgba(56,242,208,.4)' }}>研习 · 第 {activeLessonDef.index} 课</em>
           ) : (
             <em className="fl-mode-badge">自由沙盒</em>
           )}</span>
@@ -165,6 +170,9 @@ export default function TopBar() {
       <div className="fl-topbar__actions">
         <button type="button" className="fl-top-btn" onClick={() => setPresetOpen(true)} title="拓扑预设与参数生成器">
           <SlidersHorizontal size={14} /><span>预设</span>
+        </button>
+        <button type="button" data-testid="open-lesson-map" className={`fl-top-btn ${snapshot.lesson?.active ? 'is-active' : ''}`} onClick={openLessonMap} title="动手研习之路：从一块 GPU 开始循序进阶（学习地图）">
+          <GraduationCap size={14} /><span>研习</span>
         </button>
         <button id="fl-handbook-open" type="button" className="fl-top-btn" onClick={() => openHandbook()} title="百科手册（快捷键 ?）">
           <BookOpen size={14} /><span>百科</span>

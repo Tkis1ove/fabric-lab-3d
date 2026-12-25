@@ -11,6 +11,8 @@ import BottomDock from '@/components/BottomDock'
 import TerminalDrawer from '@/components/TerminalDrawer'
 import HandbookModal from '@/components/HandbookModal'
 import PresetModal from '@/components/PresetModal'
+import LessonCoachCard from '@/components/LessonCoachCard'
+import LessonMapModal from '@/components/LessonMapModal'
 import PauseModal from '@/components/PauseModal'
 import ResultModal from '@/components/ResultModal'
 import { ShortcutsModal, ToastViewport, TutorialOverlay, type LocalNotice } from '@/components/FeedbackOverlays'
@@ -69,6 +71,7 @@ export default function Home() {
   const [handbookHighlight, setHandbookHighlight] = useState<string | null>(null)
   const [terminalOpen, setTerminalOpen] = useState(false)
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
+  const [lessonMapOpen, setLessonMapOpen] = useState(false)
   const [trafficEndpoints, setTrafficEndpointsState] = useState<{ srcId: string | null; dstId: string | null }>({ srcId: null, dstId: null })
   const [notices, setNotices] = useState<LocalNotice[]>([])
 
@@ -88,6 +91,10 @@ export default function Home() {
   // Default left/right tab follows mode/mission transitions only — never override user's manual tab clicks on 5Hz snapshots.
   useEffect(() => {
     if (!snapshot) return
+    if (snapshot.lesson?.active) {
+      prevMissionKeyRef.current = `${snapshot.mode}:${snapshot.mission.missionId}`
+      return
+    }
     const key = `${snapshot.mode}:${snapshot.mission.missionId}`
     if (prevMissionKeyRef.current !== key) {
       prevMissionKeyRef.current = key
@@ -136,6 +143,24 @@ export default function Home() {
     setHandbookOpen(false)
     setHandbookHighlight(null)
   }, [])
+
+  const openLessonMap = useCallback(() => setLessonMapOpen(true), [])
+  const closeLessonMap = useCallback(() => setLessonMapOpen(false), [])
+
+  // Controller lesson actions request specific inspector/traffic tabs via window CustomEvent.
+  useEffect(() => {
+    const onOpenPanel = (e: Event) => {
+      const detail = (e as CustomEvent<{ side?: string; tab?: string }>).detail
+      if (!detail) return
+      if (detail.side === 'left' && (detail.tab === 'mission' || detail.tab === 'build' || detail.tab === 'traffic')) {
+        openLeft(detail.tab)
+      } else if (detail.side === 'right' && (detail.tab === 'inspect' || detail.tab === 'protocol' || detail.tab === 'verbs')) {
+        openRight(detail.tab)
+      }
+    }
+    window.addEventListener('fl-open-panel', onOpenPanel)
+    return () => window.removeEventListener('fl-open-panel', onOpenPanel)
+  }, [openLeft, openRight])
 
   const setTrafficEndpoints = useCallback((patch: Partial<{ srcId: string | null; dstId: string | null }>) => {
     setTrafficEndpointsState((prev) => ({ ...prev, ...patch }))
@@ -218,6 +243,9 @@ export default function Home() {
       handbookHighlight,
       openHandbook,
       closeHandbook,
+      lessonMapOpen,
+      openLessonMap,
+      closeLessonMap,
       terminalOpen,
       setTerminalOpen,
       shortcutsOpen,
@@ -232,6 +260,7 @@ export default function Home() {
     controller, snapshot, leftTab, leftOpen, rightTab, rightOpen, dockCollapsed, bandwidthUnit,
     presetOpen, handbookOpen, handbookSectionId, handbookHighlight, openHandbook, closeHandbook, terminalOpen, shortcutsOpen,
     trafficEndpoints, setTrafficEndpoints, inspectDevice, inspectLink, pushNotice, openLeft, openRight,
+    lessonMapOpen, openLessonMap, closeLessonMap,
   ])
 
   const ready = Boolean(controller && snapshot && ctxValue)
@@ -299,6 +328,8 @@ export default function Home() {
               </>
             )}
 
+            <LessonCoachCard />
+            {lessonMapOpen && <LessonMapModal onClose={closeLessonMap} />}
             {presetOpen && <PresetModal onClose={() => setPresetOpen(false)} />}
             {snapshot.phase === 'paused' && <PauseModal />}
             {(snapshot.phase === 'gameover' || (snapshot.resultModal !== null && snapshot.phase !== 'title')) && <ResultModal />}

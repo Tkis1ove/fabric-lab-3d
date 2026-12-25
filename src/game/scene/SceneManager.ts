@@ -1906,6 +1906,26 @@ export class SceneManager implements ISceneManager {
     this.startFlight(camGoal, target, false);
   }
 
+  focusDeviceGroup(ids: string[]): void {
+    if (this.disposed || ids.length === 0) return;
+    const rts = ids.map((id) => this.deviceRtMap.get(id)).filter((r): r is NonNullable<typeof r> => Boolean(r));
+    if (rts.length === 0) return;
+    if (rts.length === 1) {
+      this.focusDevice(rts[0].device.id);
+      return;
+    }
+    const box = new THREE.Box3();
+    for (const rt of rts) box.expandByPoint(rt.pos);
+    const center = box.getCenter(new THREE.Vector3());
+    const size = box.getSize(new THREE.Vector3());
+    const span = Math.max(size.x, size.z, 6);
+    const dist = Math.min(110, Math.max(14, span * 1.55 + 11));
+    const target = _v1.set(center.x, center.y - dist * 0.04, center.z);
+    _v2.set(0.5, 0.76, 0.62).normalize().multiplyScalar(dist);
+    const camGoal = _v3.copy(target).add(_v2);
+    this.startFlight(camGoal, target, false);
+  }
+
   focusLink(id: string): void {
     if (this.disposed) return;
     const lr = this.linkRtMap.get(id);
@@ -2995,6 +3015,21 @@ export class SceneManager implements ISceneManager {
         this.selectRingPool.pushSimple(rt.pos.x, 0.13, rt.pos.z, r, _quat, _col);
       }
     }
+
+    // Coach quest beacons: floating gold diamonds above target devices in lesson mode (zero ground circles)
+    if (ui.coachFocusDeviceIds && ui.coachFocusDeviceIds.length > 0) {
+      _quat.setFromAxisAngle(this.flowArrowTan.set(0, 1, 0), this.visualTime * 2.2);
+      for (let bi = 0; bi < ui.coachFocusDeviceIds.length; bi++) {
+        const rt = this.deviceRtMap.get(ui.coachFocusDeviceIds[bi]);
+        if (!rt || !this.isDeviceShown(rt, ui)) continue;
+        const bob = Math.sin(this.visualTime * 4 + bi * 0.8) * 0.2;
+        const camDist = this.camera.position.distanceTo(rt.pos);
+        const bScale = Math.max(1.05, Math.min(2.4, camDist * 0.05));
+        _col.set('#ffd54a');
+        this.beaconPool.pushSimple(rt.pos.x, rt.pos.y + rt.labelY + 1.05 + bob * bScale * 0.4, rt.pos.z, bScale, _quat, _col);
+      }
+    }
+    _quat.identity();
 
     // Selected & hover feedback is rendered directly on the hardware body itself (no ground rings/circles)
     this.updateBodySelfGlow(ui);

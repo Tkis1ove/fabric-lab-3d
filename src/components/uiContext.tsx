@@ -28,7 +28,8 @@ export interface UiContextValue {
   setPresetOpen: (open: boolean) => void
   handbookOpen: boolean
   handbookSectionId: string | null
-  openHandbook: (sectionId?: string | null) => void
+  handbookHighlight: string | null
+  openHandbook: (sectionId?: string | null, highlightKeyword?: string | null) => void
   closeHandbook: () => void
   terminalOpen: boolean
   setTerminalOpen: (open: boolean) => void

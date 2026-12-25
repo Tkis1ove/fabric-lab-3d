@@ -21,6 +21,7 @@ import { AudioSystem } from './audio';
 import { storage } from './storage';
 import * as topo from './sim/topology';
 import { MISSIONS } from './content/missions';
+import { heroPartKeyForDevice } from './content/explodedParts';
 
 const SAVE_KEY = 'fabric-lab-progress-v1';
 const TOPOLOGY_SLOTS_KEY = 'fabric-lab-topologies-v1';
@@ -244,6 +245,7 @@ export class GameController implements IGameController {
     pendingConnectSourceId: null, pendingLinkMedium: 'auto', focusHostId: null, chasePacketId: null,
   };
   private linkSpec: { speedGbps?: number; lanes?: number; pcieGen?: 4 | 5 | 6 | 7 } = {};
+  private explodeState: UiSnapshot['explode'] = { deviceId: null, open: false, amount: 0, partKey: null };
 
   private undoStack: string[] = [];
   private redoStack: string[] = [];
@@ -297,6 +299,7 @@ export class GameController implements IGameController {
       selectedDeviceId: null, selectedLinkId: null, selectedPacketId: null, interactionMode: 'inspect',
       pendingConnectSourceId: null, focusHostId: null, chasePacketId: null, autoRotate: true,
       layerVisibility: this.layerVisibility, heatmapMode: this.heatmapMode,
+      explodeDeviceId: null, explodeOpen: false, explodeAmount: 0, explodePartKey: null,
     };
     void firstMission;
     this.loadTopologyIntoWorld(this.topology, true);
@@ -411,6 +414,10 @@ export class GameController implements IGameController {
     this.sceneUi.autoRotate = this.autoRotate && this.fsm.state === 'title';
     this.sceneUi.layerVisibility = this.layerVisibility;
     this.sceneUi.heatmapMode = this.heatmapMode;
+    this.sceneUi.explodeDeviceId = this.explodeState.deviceId;
+    this.sceneUi.explodeOpen = this.explodeState.open;
+    this.sceneUi.explodeAmount = this.explodeState.amount;
+    this.sceneUi.explodePartKey = this.explodeState.partKey;
     this.scene.render(dtRealSec, this.engine.getRenderState(), this.sceneUi);
   }
 
@@ -444,6 +451,7 @@ export class GameController implements IGameController {
     Object.assign(this.engine.topology.policy, next.policy);
     this.topology = this.engine.topology || this.topology;
     this.scene.setTopology(this.topology, resetCamera);
+    this.resetExplode();
     this.selection.deviceId = null;
     this.selection.linkId = null;
     this.selection.packetId = null;
@@ -1100,6 +1108,7 @@ export class GameController implements IGameController {
   /* ===================== Topology editing ===================== */
 
   setInteractionMode = (mode: InteractionMode): void => {
+    if (mode !== 'inspect') this.resetExplode();
     this.selection.interactionMode = mode;
     if (mode !== 'connect') this.selection.pendingConnectSourceId = null;
     if (mode === 'delete') this.pushToast('删除模式：点击 3D 中的设备或链路即可删除（可用撤销恢复）', 'info');
@@ -1495,6 +1504,7 @@ export class GameController implements IGameController {
   /* ===================== Selection & view ===================== */
 
   selectDevice = (id: string | null): void => {
+    if (this.explodeState.deviceId && this.explodeState.deviceId !== id) this.resetExplode();
     this.selection.deviceId = id;
     if (id) { this.selection.linkId = null; this.selection.packetId = null; }
     if (this.selection.interactionMode === 'delete' && id) { this.removeDevice(id); return; }
@@ -1503,6 +1513,7 @@ export class GameController implements IGameController {
 
   selectLink = (id: string | null): void => {
     if (id && this.selection.interactionMode === 'delete') { this.removeLink(id); return; }
+    if (id) this.resetExplode();
     this.selection.linkId = id;
     if (id) { this.selection.deviceId = null; this.selection.packetId = null; }
     this.emit();
@@ -1511,6 +1522,7 @@ export class GameController implements IGameController {
   selectPacket = (id: number | null): void => {
     this.selection.packetId = id;
     if (id !== null) {
+      this.resetExplode();
       this.selection.deviceId = null;
       this.selection.linkId = null;
       const info = this.engine.getPacketInspection(id);
@@ -1523,11 +1535,66 @@ export class GameController implements IGameController {
   };
 
   clearSelection = (): void => {
+    this.resetExplode();
     this.selection.deviceId = null;
     this.selection.linkId = null;
     this.selection.packetId = null;
     this.selection.pendingConnectSourceId = null;
     this.emit();
+  };
+
+  private resetExplode(): void {
+    this.explodeState = { deviceId: null, open: false, amount: 0, partKey: null };
+  }
+
+  toggleExplode = (deviceId?: string | null): void => {
+    const target = deviceId !== undefined && deviceId !== null ? deviceId : (this.selection.deviceId || this.explodeState.deviceId);
+    if (!target || !this.topology.devices.some((d) => d.id === target)) {
+      this.pushToast('请先选中一块硬件（点击 3D 设备或右侧「检查」），再按 X 或点击「爆炸拆解」', 'info');
+      this.emit();
+      return;
+    }
+    if (this.explodeState.open && this.explodeState.deviceId === target) {
+      // Keep deviceId so SceneManager can smoothly animate layers back down before restoring the instance
+      this.explodeState = { ...this.explodeState, open: false, amount: 0 };
+      this.audio.sfx('ui');
+      this.emit();
+      return;
+    }
+    this.selection.deviceId = target;
+    this.selection.linkId = null;
+    this.selection.packetId = null;
+    this.selection.interactionMode = 'inspect';
+    this.selection.pendingConnectSourceId = null;
+    this.explodeState = {
+      deviceId: target,
+      open: true,
+      amount: 1,
+      partKey: this.explodeState.deviceId === target ? this.explodeState.partKey : null,
+    };
+    this.audio.sfx('pickup');
+    const targetDev = this.topology.devices.find((d) => d.id === target);
+    const heroKey = targetDev ? heroPartKeyForDevice(targetDev, this.topology) : null;
+    if (targetDev) this.explodeState.partKey = heroKey;
+    this.emit();
+  };
+
+  setExplodeAmount = (amount: number): void => {
+    if (!this.explodeState.deviceId) return;
+    const v = Math.max(0, Math.min(1, Number.isFinite(amount) ? amount : 0));
+    this.explodeState = { ...this.explodeState, amount: v, open: v > 0.01 };
+    this.emit();
+  };
+
+  selectExplodePart = (partKey: string | null): void => {
+    this.explodeState = { ...this.explodeState, partKey };
+    if (partKey) this.audio.sfx('ui');
+    this.emit();
+  };
+
+  handleExplodePartClick = (partKey: string | null): void => {
+    if (this.fsm.state !== 'playing') return;
+    this.selectExplodePart(partKey);
   };
 
   focusDevice = (id: string): void => {
@@ -1882,6 +1949,7 @@ export class GameController implements IGameController {
       else if (this.selection.linkId) this.focusLink(this.selection.linkId);
       else this.focusOverview();
     } else if (e.code === 'KeyU') this.runSmSweep();
+    else if (e.code === 'KeyX') { this.toggleExplode(); }
     else if (e.code === 'Digit1') this.setInteractionMode('inspect');
     else if (e.code === 'Digit2') this.setInteractionMode('connect');
     else if (e.code === 'Digit3') this.setInteractionMode('move');
@@ -1945,6 +2013,7 @@ export class GameController implements IGameController {
   }
 
   private rebuildSnapshot(): void {
+    if (this.explodeState.deviceId && !this.topology.devices.some((d) => d.id === this.explodeState.deviceId)) this.resetExplode();
     const st = this.engine.getStats();
     const rs = this.scene.getStats();
     const devLabelById = new Map<string, string>();
@@ -2025,6 +2094,7 @@ export class GameController implements IGameController {
       flows: this.engine.getFlows().slice(0, 80),
       qps: this.engine.getQpSummaries().slice(0, 80),
       selection: { ...this.selection },
+      explode: { ...this.explodeState },
       deviceDetail: this.selection.deviceId ? this.buildDeviceDetail(this.selection.deviceId) : null,
       linkDetail: this.selection.linkId ? this.buildLinkDetail(this.selection.linkId) : null,
       packetDetail,

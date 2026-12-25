@@ -61,6 +61,13 @@ export const ENCYCLOPEDIA_SECTIONS: EncyclopediaSection[] = [
         caption: '图：AI 集群四张网分层地图——机内 NVLink/NVSwitch Scale-up 域、PCIe 主机 I/O 域、跨机 IB/RoCE Scale-out 后端网、存储前端网与顶部独立 BMC 带外管理网的关系。',
       },
       {
+        callout: {
+          tone: 'cyan',
+          title: '特色交互：硬件爆炸拆解（Exploded View，快捷键 X）',
+          text: '在 3D 场景里单击任意硬件（GPU、CPU、网卡、PCIe Switch、NVSwitch、交换机、存储、SM 均可），点击右侧检查器顶部的「爆炸拆解此硬件」或直接按键盘 **X**：设备会按真实物理部件分层悬浮拉开。你可以直接点击 3D 中拆开的零件层、旁边的层级标签或右侧部件列表——每一层都有专属的结构与机理说明，还能一键跳到百科对应段落高亮精读；拖动「展开度」滑块可半拆解观察层级关系，再按 X 平滑合拢复原。',
+        },
+      },
+      {
         heading: '四张网各自解决什么问题',
         table: {
           headers: ['网络', '典型物理连接', '承载流量', '常见误判'],

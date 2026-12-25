@@ -20,6 +20,10 @@
 
 ![硬件图鉴百科](https://tkis1ove.github.io/fabric-lab-3d/screenshots/05-hardware-guide.png)
 
+**硬件爆炸拆解（Exploded View）· 按物理层拆开 3D 硬件，逐层点选学原理、直达百科高亮段落**
+
+![硬件爆炸拆解](https://tkis1ove.github.io/fabric-lab-3d/screenshots/06-exploded-gpu.png)
+
 > 完整 13 章背景调研与规范出处见：[AI-Infra 网络与互联调研报告](./docs/AI-Infra-网络与互联调研报告.md)。
 
 ## 游戏目标与玩法
@@ -29,6 +33,7 @@
 - **RDMA Verbs 实验台**：真实模拟 `PD/MR/QP/CQ`、权限多重闸门、`RESET→INIT→RTR→RTS`、OOB / RDMA-CM 名片交换、WQE/DBR/UAR Doorbell、Inline、纯 Write 不消耗接收 WQE、Write+Imm 的 `imm_data`、RNR/超时/访问权限重试、QP `ERR` 冲刷与恢复、手动/自动/事件 CQ 与 CQ Overrun。
 - **报文解剖器**：查看正在飞行的数据块（支持镜头跟随）或在手动组包台拼装 IB / RoCEv1 / RoCEv2 / CNP / PFC / PCIe TLP / UET 报文，按字节比例显示每一层头与字段。
 - **逐硬件图鉴百科**：11 种硬件（GPU、CPU/NUMA、PCIe Switch、NVSwitch、HCA/NIC、NVMe 存储、IB Leaf/Spine、RoCE Leaf/Spine、Subnet Manager）与线缆/光模块介质各有独立专章，配**原创精致 SVG 硬件结构插画**（引线标注部件与参数）、核心参数卡、数据面/控制面旅程、游戏内实验指南与规范出处；在 3D 中点选设备可一键跳转对应专章，支持全文检索、章内目录与相关章节互跳。
+- **硬件爆炸拆解（Exploded View）**：所有硬件均可分层悬浮拆开——GPU 拆出 PCB/封装中介层/HBM/Die/Stiffener，CPU 拆出插槽/基板/IHS/DIMM 阵列，网卡拆出 PCB/去耦时钟/主控 ASIC/OSFP 光笼，交换机更会把平时藏在壳内的交换主板与 ASIC 散热模组一起掀开。支持程度滑块（10%–100%）、3D 点击零件层、层标签与部件列表三处同步选择；合拢时与组装态严格几何重合。
 
 ## 如何运行
 
@@ -46,7 +51,7 @@ npm run preview      # 预览构建产物
 自检与测试：
 
 ```bash
-npm test                    # 41 项单元测试：36 项协议与关卡 + 5 项百科图鉴/SVG 插画一致性测试（纯 Node，无需浏览器）
+npm test                    # 44 项单元测试：36 项协议与关卡 + 5 项百科图鉴/SVG 插画 + 3 项爆炸拆解几何与状态机（纯 Node）
 npm run verify              # 三态冒烟、画布非黑、W/D 方向断言、零控制台报错（需先 npm run build）
 npm run verify:full         # 全流程浏览器 E2E：36 项真实 UI/六态/任务/Verbs/终端/DIY/百科/缩放断言与多状态截图
 ```
@@ -75,6 +80,7 @@ npm run deploy:pages -- --no-build  # 跳过构建，直接发布当前已有的
 - `Esc`：优先取消连线/退出编辑模式；否则打开/关闭暂停菜单。
 - `W / A / S / D`（或方向键）：平移镜头；`Shift` 加速；`Q / E`：环绕旋转；`F`：聚焦选中对象或全景。
 - `U`：运行 Subnet Manager（IB 拓扑扫描、分配 LID、下发 LFT）。
+- `X`：对当前选中的硬件切换**爆炸拆解 / 平滑合拢**（3D 拆开后可直接点击零件层或浮动层标签查看内部构造，右侧部件卡片可一键跳转百科并高亮对应段落）。
 - `` ` ``（反引号）：开关仿真 CLI 终端。
 - `?`（Shift + `/`）：打开百科手册；`1 / 2 / 3`：切换观察 / 连线 / 移动编辑模式；`Ctrl+Z / Ctrl+Y`：撤销 / 重做。
 
@@ -89,7 +95,7 @@ npm run deploy:pages -- --no-build  # 跳过构建，直接发布当前已有的
 
 ## 已验证的测试与性能基线
 
-- **单元测试**：`tests/protocol.spec.ts`（拓扑不变量、带宽精确公式、IB/RoCEv1/v2/CNP/PFC 字节布局、纯 Write 不耗 RQ、RNR 重试耗尽进 ERR 再恢复、错 rkey 访问权限错误）+ `tests/missions.spec.ts`（8 关全部“初始基线无法过关、参考解可拿星通关”，外加“关 PFC 取巧”和“无重排盲目喷洒”反取巧断言、状态机、DIY 撤销重做/存档/导入导出、CLI 与百科全部快捷命令）+ `tests/encyclopedia.spec.ts`（25 篇章节结构、12 篇硬件图鉴覆盖全部 `DeviceKind`、`related` 零死链、零 ASCII 图、17 张 SVG 插画同时挂载全局 ID 唯一且引用完整）。共 **41/41 通过**。
+- **单元测试**：`tests/protocol.spec.ts`（拓扑不变量、带宽精确公式、IB/RoCEv1/v2/CNP/PFC 字节布局、纯 Write 不耗 RQ、RNR 重试耗尽进 ERR 再恢复、错 rkey 访问权限错误）+ `tests/missions.spec.ts`（8 关全部“初始基线无法过关、参考解可拿星通关”，外加“关 PFC 取巧”和“无重排盲目喷洒”反取巧断言、状态机、DIY 撤销重做/存档/导入导出、CLI 与百科全部快捷命令）+ `tests/encyclopedia.spec.ts`（25 篇章节结构、12 篇硬件图鉴覆盖全部 `DeviceKind`、`related` 零死链、零 ASCII 图、17 张 SVG 插画同时挂载全局 ID 唯一且引用完整）。再加 `tests/exploded.spec.ts`（爆炸分层顺序与合拢包围盒等价、全部部件百科定位关键词在正文段落中真实命中、控制器拆解状态机与自动复位）。共 **44/44 通过**。
 - **浏览器验证路径**：Playwright + Chromium，在真实 GPU **Intel Arc B390（ANGLE D3D11）** 上验证；官方 `verify-game.mjs` 与全流程 `verify-full.mjs` 均为 **0 控制台错误、0 未捕获异常、0 HTTP 404/5xx**。
 - **代表性性能**（精修模型后在 Intel Arc B390 上实测 High 画质）：标题实时场景约 38 draw calls / 12.2 万三角形；HGX 单机沙盒约 28 draw calls / 4.2 万三角形；NVL72 72 卡全景约 28 draw calls / 35.3 万三角形 / **144 FPS**；繁忙 Rail 集群 Ring 压测约 **144 FPS**、33 draw calls / 约 11.7 万三角形。同时支持 Low / Medium / High 画质降级。
 

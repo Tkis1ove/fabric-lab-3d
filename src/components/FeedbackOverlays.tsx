@@ -71,6 +71,7 @@ export function ShortcutsModal() {
     { key: '1 / 2 / 3', action: '切换观察 / 连线 / 移动模式', detail: '数字键 1 观察选择、2 依次点两台设备连线、3 移动设备位置（仅 playing 态）' },
     { key: 'F', action: '聚焦选中对象', detail: '将镜头平滑对准当前选中的设备或链路；未选中时复位全景' },
     { key: 'U', action: '运行 Subnet Manager', detail: '在 IB 网络中扫描子网、分配 LID 并下发 LFT 转发表' },
+    { key: 'X', action: '爆炸拆解 / 合拢选中硬件', detail: '按物理部件把选中硬件分层拆开；点击拆开的层或右侧部件列表查看内部原理并直达百科' },
     { key: '` 反引号', action: '打开 / 关闭仿真终端', detail: '终端输入框聚焦时也可按反引号或 Esc 关闭' },
     { key: '? (Shift + /)', action: '打开百科手册', detail: '查阅 PCIe、NVLink、RDMA、IB、RoCEv2 与拥塞控制核验资料' },
     { key: 'H', action: '快捷键与鼠标指南', detail: '打开或关闭本帮助卡片' },

@@ -66,6 +66,7 @@ export default function Home() {
   const [presetOpen, setPresetOpen] = useState(false)
   const [handbookOpen, setHandbookOpen] = useState(false)
   const [handbookSectionId, setHandbookSectionId] = useState<string | null>(null)
+  const [handbookHighlight, setHandbookHighlight] = useState<string | null>(null)
   const [terminalOpen, setTerminalOpen] = useState(false)
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
   const [trafficEndpoints, setTrafficEndpointsState] = useState<{ srcId: string | null; dstId: string | null }>({ srcId: null, dstId: null })
@@ -119,12 +120,16 @@ export default function Home() {
     if (isNarrowViewport()) setLeftOpen(false)
   }, [])
 
-  const openHandbook = useCallback((sectionId?: string | null) => {
+  const openHandbook = useCallback((sectionId?: string | null, highlightKeyword?: string | null) => {
     setHandbookSectionId(sectionId ?? null)
+    setHandbookHighlight(highlightKeyword ?? null)
     setHandbookOpen(true)
   }, [])
 
-  const closeHandbook = useCallback(() => setHandbookOpen(false), [])
+  const closeHandbook = useCallback(() => {
+    setHandbookOpen(false)
+    setHandbookHighlight(null)
+  }, [])
 
   const setTrafficEndpoints = useCallback((patch: Partial<{ srcId: string | null; dstId: string | null }>) => {
     setTrafficEndpointsState((prev) => ({ ...prev, ...patch }))
@@ -204,6 +209,7 @@ export default function Home() {
       setPresetOpen,
       handbookOpen,
       handbookSectionId,
+      handbookHighlight,
       openHandbook,
       closeHandbook,
       terminalOpen,
@@ -218,7 +224,7 @@ export default function Home() {
     }
   }, [
     controller, snapshot, leftTab, leftOpen, rightTab, rightOpen, dockCollapsed, bandwidthUnit,
-    presetOpen, handbookOpen, handbookSectionId, openHandbook, closeHandbook, terminalOpen, shortcutsOpen,
+    presetOpen, handbookOpen, handbookSectionId, handbookHighlight, openHandbook, closeHandbook, terminalOpen, shortcutsOpen,
     trafficEndpoints, setTrafficEndpoints, inspectDevice, inspectLink, pushNotice, openLeft, openRight,
   ])
 
@@ -281,7 +287,7 @@ export default function Home() {
             {presetOpen && <PresetModal onClose={() => setPresetOpen(false)} />}
             {snapshot.phase === 'paused' && <PauseModal />}
             {(snapshot.phase === 'gameover' || (snapshot.resultModal !== null && snapshot.phase !== 'title')) && <ResultModal />}
-            {handbookOpen && <HandbookModal initialSectionId={handbookSectionId} onClose={closeHandbook} />}
+            {handbookOpen && <HandbookModal initialSectionId={handbookSectionId} highlightKeyword={handbookHighlight} onClose={closeHandbook} />}
             {shortcutsOpen && <ShortcutsModal />}
             <ToastViewport notices={notices} />
           </div>

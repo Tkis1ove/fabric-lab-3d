@@ -7,6 +7,7 @@ import { EncyclopediaFigure } from './figures/EncyclopediaFigure'
 
 export interface HandbookModalProps {
   initialSectionId?: string | null
+  highlightKeyword?: string | null
   onClose: () => void
 }
 
@@ -66,13 +67,14 @@ const TONE_CLASS: Record<string, string> = {
   green: 'fl-callout--green',
 }
 
-export default function HandbookModal({ initialSectionId, onClose }: HandbookModalProps) {
+export default function HandbookModal({ initialSectionId, highlightKeyword, onClose }: HandbookModalProps) {
   const sections = ENCYCLOPEDIA_SECTIONS as EncyclopediaSection[]
   const [selectedId, setSelectedId] = useState<string>(() => {
     if (initialSectionId && sections.some((s) => s.id === initialSectionId)) return initialSectionId
     return sections[0]?.id || ''
   })
   const [query, setQuery] = useState('')
+  const [activeHighlight, setActiveHighlight] = useState<string | null>(highlightKeyword ?? null)
   const [copiedKey, setCopiedKey] = useState<string | null>(null)
   const contentRef = useRef<HTMLDivElement>(null)
   const copyTimerRef = useRef<number | null>(null)
@@ -93,6 +95,27 @@ export default function HandbookModal({ initialSectionId, onClose }: HandbookMod
   useEffect(() => {
     contentRef.current?.scrollTo({ top: 0 })
   }, [activeSection?.id])
+
+  useEffect(() => {
+    setActiveHighlight(highlightKeyword ?? null)
+  }, [highlightKeyword])
+
+  // Deep-link part highlight: scroll to the paragraph/bullet mentioning this component and mark it
+  useEffect(() => {
+    const root = contentRef.current
+    root?.querySelectorAll('.fl-part-focus').forEach((el) => el.classList.remove('fl-part-focus'))
+    if (!root || !activeHighlight || !activeSection) return
+    const needle = activeHighlight.toLowerCase()
+    const timer = window.setTimeout(() => {
+      const nodes = Array.from(root.querySelectorAll<HTMLElement>('.fl-handbook-blocks li, .fl-handbook-blocks p, .fl-handbook-blocks td'))
+      const hit = nodes.find((el) => (el.textContent || '').toLowerCase().includes(needle))
+      if (!hit) return
+      hit.classList.add('fl-part-focus')
+      const top = hit.getBoundingClientRect().top - root.getBoundingClientRect().top + root.scrollTop - 120
+      root.scrollTo({ top: Math.max(0, top), behavior: 'smooth' })
+    }, 80)
+    return () => window.clearTimeout(timer)
+  }, [activeSection?.id, activeHighlight])
 
   const categories = useMemo(() => {
     const map = new Map<string, EncyclopediaSection[]>()
@@ -162,6 +185,7 @@ export default function HandbookModal({ initialSectionId, onClose }: HandbookMod
   const selectSection = (id: string) => {
     setSelectedId(id)
     setQuery('')
+    setActiveHighlight(null)
   }
 
   const jumpToBlock = (blockIndex: number) => {
@@ -252,6 +276,14 @@ export default function HandbookModal({ initialSectionId, onClose }: HandbookMod
                   {activeSection.tags.map((tag) => <span key={tag} className="fl-tag"><Tag size={10} /> {tag}</span>)}
                 </div>
               </header>
+
+              {activeHighlight && (
+                <div className="fl-highlight-banner" role="status">
+                  <Sparkles size={13} />
+                  <span>已定位并高亮包含「<strong>{activeHighlight}</strong>」的部件说明段落</span>
+                  <button type="button" onClick={() => setActiveHighlight(null)} aria-label="清除部件高亮"><X size={12} /></button>
+                </div>
+              )}
 
               {outline.length >= 2 && (
                 <div className="fl-block-toc" aria-label="本节内容导航">

@@ -734,6 +734,7 @@ export interface UiSnapshot {
     chasePacketId: number | null;
   };
   deviceDetail: DeviceDetail | null;
+  explode: ExplodeUiState;
   linkDetail: LinkDetail | null;
   packetDetail: PacketInspection | null;
   verbs: VerbsLabState;
@@ -756,6 +757,13 @@ export interface UiSnapshot {
 
 /* ===================== Scene interfaces ===================== */
 
+export interface ExplodeUiState {
+  deviceId: string | null;
+  open: boolean;
+  amount: number;
+  partKey: string | null;
+}
+
 export interface SceneUiState {
   selectedDeviceId: string | null;
   selectedLinkId: string | null;
@@ -767,6 +775,10 @@ export interface SceneUiState {
   autoRotate: boolean;
   layerVisibility: LayerVisibility;
   heatmapMode: HeatmapMode;
+  explodeDeviceId: string | null;
+  explodeOpen: boolean;
+  explodeAmount: number;
+  explodePartKey: string | null;
 }
 
 export interface SceneCallbacks {
@@ -775,4 +787,5 @@ export interface SceneCallbacks {
   onTokenClick: (id: number) => void;
   onGroundClick: (x: number, z: number) => void;
   onMoveDevice: (id: string, x: number, z: number) => void;
+  onExplodePartClick?: (partKey: string | null) => void;
 }

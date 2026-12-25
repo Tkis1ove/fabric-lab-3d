@@ -216,6 +216,9 @@ export interface IGameController {
   selectLink: (id: string | null) => void;
   selectPacket: (id: number | null) => void;
   clearSelection: () => void;
+  toggleExplode: (deviceId?: string | null) => void;
+  setExplodeAmount: (amount: number) => void;
+  selectExplodePart: (partKey: string | null) => void;
   focusDevice: (id: string) => void;
   focusLink: (id: string) => void;
   focusOverview: () => void;

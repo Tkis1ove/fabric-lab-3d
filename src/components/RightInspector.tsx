@@ -1,10 +1,11 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import {
   Activity,
   ArrowLeftRight,
   BookOpen,
   Box,
   Cable,
+  ChevronRight,
   Cpu,
   Crosshair,
   Flame,
@@ -23,6 +24,8 @@ import {
 } from 'lucide-react'
 import { DEVICE_KIND_LABELS, DEVICE_KIND_SHORT, LAYER_LABELS, MEDIUM_COLORS, MEDIUM_LABELS, formatGbps, formatLid, formatNum, safePct } from './format'
 import { HARDWARE_SECTION_ID_BY_KIND } from '@/game/content/hardwareIds'
+import { explodeLayerKeysForDevice, getExplodedPartSpec, variantKeyForDeviceModel } from '@/game/content/explodedParts'
+import type { Device } from '@/game/model'
 import { useUi } from './uiContext'
 import { ConfirmButton, FoldCard, InlineNotice, Meter } from './uiPrimitives'
 
@@ -130,6 +133,8 @@ function DeviceInspector() {
           <BookOpen size={13} /> 硬件图鉴 · 结构解剖与原理
         </button>
       </section>
+
+      <ExplodeCard device={device} />
 
       <FoldCard title="地址身份与硬件能力" subtitle="GUID · LID · GID · IP · MAC · BDF" defaultOpen>
         <div className="fl-identity-grid">
@@ -298,6 +303,118 @@ function DeviceInspector() {
       </section>
       <ConfirmButton label="删除此设备" confirmLabel="再次点击确认删除设备及所有连线" onConfirm={() => controller.removeDevice(device.id)} className="fl-btn fl-btn--danger-ghost fl-btn--block" />
     </div>
+  )
+}
+
+function inlineRich(text: string): ReactNode[] {
+  return text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g).map((part, i) => {
+    if (part.startsWith('`') && part.endsWith('`') && part.length >= 2) {
+      return <code key={i}>{part.slice(1, -1)}</code>
+    }
+    if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+      return <strong key={i} className="fl-md-strong">{part.slice(2, -2)}</strong>
+    }
+    return <span key={i}>{part}</span>
+  })
+}
+
+function ExplodeCard({ device }: { device: Device }) {
+  const { controller, snapshot, openHandbook } = useUi()
+  const keys = explodeLayerKeysForDevice(device, snapshot.topology)
+  const variantKey = variantKeyForDeviceModel(device, snapshot.topology)
+  const isThisExploded = snapshot.explode.open && snapshot.explode.deviceId === device.id
+  const selectedKey = isThisExploded ? snapshot.explode.partKey : null
+  const selectedSpec = selectedKey ? getExplodedPartSpec(variantKey, selectedKey) : null
+  const topDownKeys = [...keys].reverse()
+
+  return (
+    <section className="fl-card fl-explode-toggle-card" data-testid="explode-card">
+      <div className="fl-card-head"><strong>硬件爆炸拆解（Exploded View）</strong><Layers size={14} /></div>
+      <button
+        type="button"
+        className={`fl-btn fl-btn--block ${isThisExploded ? 'fl-btn--primary' : 'fl-btn--secondary'}`}
+        onClick={() => controller.toggleExplode(device.id)}
+        aria-pressed={isThisExploded}
+      >
+        <Layers size={13} /> {isThisExploded ? '合拢还原此硬件（X）' : '爆炸拆解此硬件（X）'}
+      </button>
+
+      {!isThisExploded ? (
+        <>
+          <p className="fl-explode-hint">
+            将这块硬件拆成 <strong>{keys.length}</strong> 个可独立点选的物理层，拆开后直接点零件看内部原理。
+          </p>
+          <p className="fl-explode-hint" style={{ opacity: 0.85 }}>
+            {keys.map((k) => getExplodedPartSpec(variantKey, k).name.split(/[（(]/)[0]).join(' → ')}
+          </p>
+        </>
+      ) : (
+        <>
+          <div className="fl-explode-slider-row">
+            <span style={{ fontSize: 11, color: '#8ea9cf' }}>展开度</span>
+            <input
+              type="range"
+              min={0.1}
+              max={1}
+              step={0.05}
+              value={snapshot.explode.amount}
+              aria-label="爆炸拆解展开度"
+              onChange={(e) => controller.setExplodeAmount(Number(e.target.value))}
+            />
+            <span className="fl-explode-slider-val">{Math.round(snapshot.explode.amount * 100)}%</span>
+          </div>
+
+          {selectedSpec ? (
+            <div className="fl-part-detail" data-testid="part-detail">
+              <div className="fl-part-detail__kicker">
+                <span>{selectedSpec.en}</span>
+                <button type="button" className="fl-btn fl-btn--tiny fl-btn--ghost" onClick={() => controller.selectExplodePart(null)}>取消单选</button>
+              </div>
+              <div className="fl-part-detail__title" style={{ borderLeft: `3px solid ${selectedSpec.accent}`, paddingLeft: 8 }}>{selectedSpec.name}</div>
+              <div className="fl-part-detail__sum">{inlineRich(selectedSpec.summary)}</div>
+              <div className="fl-part-detail__body">{inlineRich(selectedSpec.detail)}</div>
+              <div className="fl-part-detail__tip"><strong>动手实验提示：</strong>{inlineRich(selectedSpec.tip)}</div>
+              <button
+                type="button"
+                className="fl-btn fl-btn--secondary fl-btn--block"
+                onClick={() => openHandbook(selectedSpec.sectionId, selectedSpec.keyword)}
+              >
+                <BookOpen size={12} /> 百科定位「{selectedSpec.keyword}」详解段落
+              </button>
+            </div>
+          ) : (
+            <p className="fl-explode-hint">点击下方任意部件层（或直接点 3D 中浮起的零件）查看内部构造与协议角色。</p>
+          )}
+
+          <div className="fl-mini-label" style={{ marginTop: 8 }}>分层部件列表（从上到下 · 点击切换单层高亮）</div>
+          <div className="fl-part-list" role="listbox" aria-label="爆炸拆解部件列表">
+            {topDownKeys.map((k, idx) => {
+              const levelNum = keys.length - idx
+              const spec = getExplodedPartSpec(variantKey, k)
+              const active = selectedKey === k
+              return (
+                <button
+                  key={k}
+                  type="button"
+                  className={`fl-part-row ${active ? 'is-active' : ''}`}
+                  onClick={() => controller.selectExplodePart(active ? null : k)}
+                  aria-pressed={active}
+                  title={`查看部件：${spec.name}`}
+                >
+                  <span className="fl-part-row__idx">L{levelNum}</span>
+                  <span className="fl-part-row__dot" style={{ background: spec.accent }} />
+                  <span className="fl-part-row__main">
+                    <strong>{spec.name}</strong>
+                    <small>{inlineRich(spec.summary)}</small>
+                  </span>
+                  <ChevronRight size={12} />
+                </button>
+              )
+            })}
+          </div>
+        </>
+      )}
+    </section>
   )
 }
 

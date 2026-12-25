@@ -323,3 +323,120 @@ export class TooltipOverlay {
     void this.parent;
   }
 }
+
+export interface LayerTagItem {
+  key: string;
+  label: string;
+  color: string;
+  x: number;
+  y: number;
+  active: boolean;
+}
+
+const TAG_CAP = 12;
+
+/**
+ * Clickable DOM labels for exploded assembly layers (max 12 pooled elements).
+ * Stops pointer propagation so clicking a tag never orbits/drags the 3D camera.
+ */
+export class LayerTagOverlay {
+  readonly container: HTMLDivElement;
+  private readonly parent: HTMLElement;
+  private readonly slots: {
+    el: HTMLDivElement;
+    dot: HTMLSpanElement;
+    text: HTMLSpanElement;
+    key: string;
+    lastText: string;
+    lastColor: string;
+    lastActive: boolean;
+    lastTransform: string;
+    visible: boolean;
+  }[] = [];
+
+  constructor(parent: HTMLElement, onSelect: (key: string) => void) {
+    this.parent = parent;
+    this.container = document.createElement('div');
+    this.container.className = 'fabric-explode-labels';
+    this.container.style.cssText = 'position:absolute;inset:0;pointer-events:none;overflow:hidden;z-index:4;';
+    parent.appendChild(this.container);
+
+    for (let i = 0; i < TAG_CAP; i++) {
+      const el = document.createElement('div');
+      el.style.cssText = [
+        'position:absolute',
+        'left:0',
+        'top:0',
+        'display:none',
+        'align-items:center',
+        'gap:6px',
+        'padding:4px 10px',
+        'border-radius:7px',
+        'background:rgba(10,19,33,.94)',
+        'border:1px solid rgba(120,170,255,.3)',
+        'box-shadow:0 6px 18px rgba(0,0,0,.45)',
+        'font:600 11px/1.35 "Inter","PingFang SC","Microsoft YaHei",system-ui,sans-serif',
+        'color:#e6f0ff',
+        'white-space:nowrap',
+        'cursor:pointer',
+        'user-select:none',
+        'pointer-events:auto',
+        'will-change:transform',
+      ].join(';');
+
+      const dot = document.createElement('span');
+      dot.style.cssText = 'display:inline-block;width:7px;height:7px;border-radius:50%;flex:none;background:#38bdf8;';
+      const text = document.createElement('span');
+      el.appendChild(dot);
+      el.appendChild(text);
+
+      const slot = { el, dot, text, key: '', lastText: '', lastColor: '', lastActive: false, lastTransform: '', visible: false };
+      el.addEventListener('pointerdown', (e) => { e.stopPropagation(); });
+      el.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (slot.key) onSelect(slot.key);
+      });
+      this.container.appendChild(el);
+      this.slots.push(slot);
+    }
+  }
+
+  update(items: LayerTagItem[], maxWidth: number): void {
+    const usable = items
+      .filter((it) => Number.isFinite(it.x) && Number.isFinite(it.y) && it.x > -40 && it.x < maxWidth - 60)
+      .sort((a, b) => a.y - b.y)
+      .slice(0, TAG_CAP);
+
+    // Greedy vertical separation so tags never overlap even when zoomed far out
+    let prevY = -Infinity;
+    const placed: { it: LayerTagItem; y: number }[] = [];
+    for (const it of usable) {
+      const y = Math.max(it.y, prevY + 30);
+      prevY = y;
+      placed.push({ it, y });
+    }
+
+    for (let i = 0; i < this.slots.length; i++) {
+      const s = this.slots[i];
+      const entry = placed[i];
+      if (!entry) {
+        if (s.visible) { s.el.style.display = 'none'; s.visible = false; s.key = ''; }
+        continue;
+      }
+      if (!s.visible) { s.el.style.display = 'flex'; s.visible = true; }
+      s.key = entry.it.key;
+      const tf = `translate3d(${Math.round(entry.it.x) + 12}px,${Math.round(entry.y) - 14}px,0)`;
+      if (s.lastTransform !== tf) { s.el.style.transform = tf; s.lastTransform = tf; }
+      if (s.lastText !== entry.it.label) { s.text.textContent = entry.it.label; s.lastText = entry.it.label; }
+      if (s.lastColor !== entry.it.color) { s.dot.style.backgroundColor = entry.it.color; s.lastColor = entry.it.color; }
+      s.el.style.borderColor = entry.it.active ? entry.it.color : 'rgba(120,170,255,.3)';
+      s.el.style.background = entry.it.active ? 'rgba(22,58,66,.96)' : 'rgba(10,19,33,.94)';
+      s.text.style.color = entry.it.active ? '#7ef7e3' : '#e6f0ff';
+      s.lastActive = entry.it.active;
+    }
+  }
+
+  dispose(): void {
+    if (this.container.parentElement) this.container.parentElement.removeChild(this.container);
+  }
+}

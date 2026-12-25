@@ -36,12 +36,15 @@ import {
   FanAnchor,
   PartBucket,
   VariantGeometry,
+  buildExplodedLayers,
   buildFanRotorGeometry,
   buildVariantGeometry,
   createDeviceMaterials,
+  type ExplodedVariantGeom,
 } from './builders';
 import { FlowMaterialBundle, createFlowMaterial, createGroundMaterial } from './shaders';
-import { LabelOverlay, TooltipOverlay } from './overlays';
+import { LabelOverlay, LayerTagOverlay, TooltipOverlay, type LayerTagItem } from './overlays';
+import { getExplodedPartSpec } from '../content/explodedParts';
 
 /* ===================== Budget & tuning constants ===================== */
 
@@ -341,6 +344,30 @@ export class SceneManager implements ISceneManager {
   private linkPickMeshes: THREE.Mesh[] = [];
   private batches = new Map<string, VariantBatch>();
   private variantGeoCache = new Map<string, VariantGeometry>();
+
+  /* ===================== Exploded view (layered assembly) state ===================== */
+  private explodeGeomCache = new Map<string, ExplodedVariantGeom>();
+  private explodeRoot!: THREE.Group;
+  private explodeGuidesGeo!: THREE.BufferGeometry;
+  private explodeGuides!: THREE.LineSegments;
+  private explodeFrameGeo!: THREE.BufferGeometry;
+  private explodeFrame!: THREE.LineSegments;
+  private explodeTrayGeo!: THREE.BufferGeometry;
+  private explodeTrayLoopGeo!: THREE.BufferGeometry;
+  private explodeTrayFillMat!: THREE.MeshBasicMaterial;
+  private explodeTrayLineMat!: THREE.LineBasicMaterial;
+  private explodeCurrentDeviceId: string | null = null;
+  private explodeVisibleDeviceId: string | null = null;
+  private explodeWasOpen = false;
+  private lastCameraFramedExplodeId: string | null = null;
+  private explodeCur = 0;
+  private explodeLayerMetas: { key: string; group: THREE.Group; box: THREE.Box3 }[] = [];
+  private explodeLayerMeshes: THREE.Mesh[] = [];
+  private explodeRotorMeshes: { mesh: THREE.Mesh; phase: number }[] = [];
+  private explodeProjVec = new THREE.Vector3();
+  private readonly explodeBoxTmp = new THREE.Box3();
+  private readonly explodeHitTmp = new THREE.Vector3();
+  private layerTagOverlay!: LayerTagOverlay;
 
   // Topology-owned geometries disposed on rebuild (never shared cached ones)
   private topoOwnedGeos: THREE.BufferGeometry[] = [];
@@ -763,6 +790,49 @@ export class SceneManager implements ISceneManager {
     // DOM overlays (labels pool of 48 + tooltip)
     this.labelOverlay = new LabelOverlay(this.parentEl, this.canvas);
     this.tooltipOverlay = new TooltipOverlay(this.parentEl, this.canvas);
+    this.layerTagOverlay = new LayerTagOverlay(this.parentEl, (key) => this.callbacks.onExplodePartClick?.(key));
+
+    // Persistent Exploded View scene objects (meshes are re-parented per target device, geometries cached)
+    this.explodeRoot = new THREE.Group();
+    this.explodeRoot.visible = false;
+    this.scene.add(this.explodeRoot);
+
+    this.explodeGuidesGeo = new THREE.BufferGeometry();
+    this.explodeGuidesGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(24), 3));
+    this.explodeGuides = new THREE.LineSegments(
+      this.explodeGuidesGeo,
+      new THREE.LineBasicMaterial({ color: 0x5eead4, transparent: true, opacity: 0.32, depthWrite: false }),
+    );
+    this.explodeGuides.frustumCulled = false;
+    this.explodeRoot.add(this.explodeGuides);
+
+    const unitFrameBox = new THREE.BoxGeometry(1, 1, 1);
+    this.explodeFrameGeo = new THREE.EdgesGeometry(unitFrameBox);
+    unitFrameBox.dispose();
+    this.explodeFrame = new THREE.LineSegments(
+      this.explodeFrameGeo,
+      new THREE.LineBasicMaterial({ color: 0x38f2d0, transparent: true, opacity: 0.95, depthTest: false, depthWrite: false, toneMapped: false }),
+    );
+    this.explodeFrame.frustumCulled = false;
+    this.explodeFrame.renderOrder = 40;
+    this.explodeRoot.add(this.explodeFrame);
+
+    this.explodeTrayGeo = new THREE.PlaneGeometry(1, 1);
+    this.explodeTrayGeo.rotateX(-Math.PI / 2);
+    this.explodeTrayLoopGeo = new THREE.BufferGeometry();
+    this.explodeTrayLoopGeo.setAttribute('position', new THREE.Float32BufferAttribute([
+      -0.5, 0, -0.5, 0.5, 0, -0.5, 0.5, 0, 0.5, -0.5, 0, 0.5,
+    ], 3));
+
+    this.sharedGeos.push(this.explodeGuidesGeo, this.explodeFrameGeo, this.explodeTrayGeo, this.explodeTrayLoopGeo);
+    this.sharedMats.push(
+      this.explodeGuides.material as THREE.Material,
+      this.explodeFrame.material as THREE.Material,
+      new THREE.MeshBasicMaterial({ color: 0x38f2d0, transparent: true, opacity: 0.05, depthWrite: false, side: THREE.DoubleSide, toneMapped: false }),
+      new THREE.LineBasicMaterial({ color: 0x5eead4, transparent: true, opacity: 0.34, depthWrite: false }),
+    );
+    this.explodeTrayFillMat = this.sharedMats[this.sharedMats.length - 2] as THREE.MeshBasicMaterial;
+    this.explodeTrayLineMat = this.sharedMats[this.sharedMats.length - 1] as THREE.LineBasicMaterial;
     for (let i = 0; i < LABEL_CAND_CAP; i++) {
       this.labelPool.push({
         rt: null as unknown as DeviceRuntime,
@@ -841,6 +911,7 @@ export class SceneManager implements ISceneManager {
 
   private clearTopologyObjects(): void {
     if (this.dragDeviceId !== null) this.cancelDeviceDrag();
+    if (this.explodeRoot) this.resetExplodeVisual();
 
     // Instanced device wrappers — dispose wrapper buffers only (geometry & material are shared!)
     for (const batch of this.batches.values()) {
@@ -2046,7 +2117,7 @@ export class SceneManager implements ISceneManager {
         this.raycaster.intersectObjects(this.devicePickMeshes, false, this.hitBuf);
         for (const h of this.hitBuf) {
           const id = h.object.userData.deviceId as string | undefined;
-          if (!id) continue;
+          if (!id || id === this.explodeVisibleDeviceId) continue;
           const rt = this.deviceRtMap.get(id);
           if (!rt) continue;
           if (rt.isInternal && !ui.layerVisibility.internals) continue;
@@ -2180,6 +2251,7 @@ export class SceneManager implements ISceneManager {
     for (const h of this.hitBuf) {
       const id = h.object.userData.deviceId as string | undefined;
       if (!id) continue;
+      if (id === this.explodeVisibleDeviceId) continue;
       const rt = this.deviceRtMap.get(id);
       if (!rt) continue;
       if (rt.isInternal && !internalsVisible) continue;
@@ -2207,10 +2279,46 @@ export class SceneManager implements ISceneManager {
       if (button === 0) this.callbacks.onTokenClick(tokenId);
       return;
     }
+    // Clicking a part of the exploded assembly selects that specific layer (not the hidden device proxy)
+    const explodeActive = this.explodeRoot.visible && this.explodeCur > 0.05;
+    if (button === 0 && explodeActive && this.explodeLayerMeshes.length > 0) {
+      this.onNdcFromClient(clientX, clientY);
+      this.camera.updateMatrixWorld();
+      this.raycaster.setFromCamera(this.pointerNdc, this.camera);
+      this.hitBuf.length = 0;
+      this.raycaster.intersectObjects(this.explodeLayerMeshes, false, this.hitBuf);
+      for (const h of this.hitBuf) {
+        const pk = h.object.userData.explodePartKey as string | undefined;
+        if (pk) { this.callbacks.onExplodePartClick?.(pk); return; }
+      }
+      // Forgiving layer bounding-box fallback (e.g. clicking inside the gap between 6 HBM stacks still selects HBM layer)
+      let bestT = Infinity;
+      let bestKey: string | null = null;
+      this.explodeRoot.updateMatrixWorld(true);
+      for (const meta of this.explodeLayerMetas) {
+        this.explodeBoxTmp.copy(meta.box).applyMatrix4(meta.group.matrixWorld);
+        const hitPt = this.raycaster.ray.intersectBox(this.explodeBoxTmp, this.explodeHitTmp);
+        if (hitPt) {
+          const t = hitPt.distanceTo(this.raycaster.ray.origin);
+          if (t < bestT) { bestT = t; bestKey = meta.key; }
+        }
+      }
+      if (bestKey) { this.callbacks.onExplodePartClick?.(bestKey); return; }
+    }
     const devId = this.pickDeviceAt(clientX, clientY);
     if (devId !== null) {
       if (button === 0) this.callbacks.onDeviceClick(devId);
       else if (button === 2) this.focusDevice(devId);
+      return;
+    }
+    // Clicking empty ground while exploring an exploded assembly never slams it shut; just clear single-part focus
+    if (button === 0 && explodeActive) {
+      if (this.pickLinkAt(clientX, clientY) !== null) {
+        const linkId = this.pickLinkAt(clientX, clientY)!;
+        this.callbacks.onLinkClick(linkId);
+        return;
+      }
+      this.callbacks.onExplodePartClick?.(null);
       return;
     }
     const linkId = this.pickLinkAt(clientX, clientY);
@@ -2440,6 +2548,7 @@ export class SceneManager implements ISceneManager {
     this.updatePulses(simState, ui, dt);
     this.updateQueuesAndPfc(simState, ui);
     this.updateDeviceIndicators(simState, ui);
+    this.updateExplodeAssembly(dt, ui);
     this.updateFansAndSmHalos(simState, ui, dt);
     this.updateHighlightOrbs(simState, ui);
     this.endPools();
@@ -2515,6 +2624,7 @@ export class SceneManager implements ISceneManager {
         const rt = rts[i];
         if (rt.isInternal && !internalsOn) continue;
         const d = rt.device;
+        if (this.explodeVisibleDeviceId === d.id) continue;
         const m = simState.deviceMetrics[d.id] ?? DEFAULT_DEV_METRIC;
         const bob = d.kind === 'sm' ? Math.sin(this.visualTime * 1.7) * 0.14 : 0;
 
@@ -3225,6 +3335,7 @@ export class SceneManager implements ISceneManager {
     for (let i = 0; i < this.smHalos.length; i++) {
       const h = this.smHalos[i];
       const bob = Math.sin(this.visualTime * 1.7) * 0.14;
+      h.mesh.visible = this.explodeVisibleDeviceId !== h.rt.device.id;
       h.mesh.position.set(h.rt.pos.x, h.rt.pos.y + 0.16 + bob, h.rt.pos.z);
       const a = this.smHaloAngle * h.speed;
       h.mesh.rotation.set(a * 0.65 + h.baseR, a, a * 0.42);
@@ -3239,6 +3350,7 @@ export class SceneManager implements ISceneManager {
       const rt = this.deviceRuntimes[i];
       if (rt.fanAnchors.length === 0) continue;
       if (rt.isInternal && !ui.layerVisibility.internals) continue;
+      if (this.explodeVisibleDeviceId === rt.device.id) continue;
       const isFocus = ui.focusHostId !== null && rt.device.hostId === ui.focusHostId;
       const isSingleHostInternal = hostCount <= 1 && rt.isInternal;
       const isSelected = ui.selectedDeviceId === rt.device.id;
@@ -3251,6 +3363,230 @@ export class SceneManager implements ISceneManager {
         _quat.setFromAxisAngle(_up, this.fanAngle + anc.x * 2.1);
         this.fanPool.pushTRS(rt.pos.x + anc.x, rt.pos.y + anc.y, rt.pos.z + anc.z, anc.s, 1, anc.s, _quat, _white);
       }
+    }
+  }
+
+  /* ===================== Exploded View (hardware teardown) ===================== */
+
+  private explodeGapFor(footprintX: number): number {
+    return Math.min(2.1, Math.max(1.35, footprintX * 0.21));
+  }
+
+  private clearExplodeMeshGroups(): void {
+    for (const l of this.explodeLayerMetas) {
+      l.group.removeFromParent();
+      // Geometries come from explodeGeomCache and materials are shared deviceMats — never dispose here
+    }
+    this.explodeLayerMetas = [];
+    this.explodeLayerMeshes = [];
+    this.explodeRotorMeshes = [];
+  }
+
+  private resetExplodeVisual(): void {
+    this.clearExplodeMeshGroups();
+    this.explodeCurrentDeviceId = null;
+    this.explodeCur = 0;
+    this.explodeVisibleDeviceId = null;
+    this.explodeWasOpen = false;
+    this.lastCameraFramedExplodeId = null;
+    if (this.explodeRoot) this.explodeRoot.visible = false;
+    if (this.layerTagOverlay) this.layerTagOverlay.update([], this.viewW || 1280);
+  }
+
+  private buildExplodeAssemblyFor(rt: DeviceRuntime, fabric: string): void {
+    this.clearExplodeMeshGroups();
+    const cacheKey = `${rt.variantKey}@${fabric}`;
+    let geom = this.explodeGeomCache.get(cacheKey);
+    if (!geom) {
+      geom = buildExplodedLayers(rt.variantKey, fabric);
+      this.explodeGeomCache.set(cacheKey, geom);
+    }
+
+    const addPartMesh = (parent: THREE.Group, geo: THREE.BufferGeometry | null, mat: THREE.Material, key: string, cast: boolean) => {
+      if (!geo) return;
+      const m = new THREE.Mesh(geo, mat);
+      m.castShadow = cast;
+      m.receiveShadow = cast;
+      m.userData.explodePartKey = key;
+      parent.add(m);
+      this.explodeLayerMeshes.push(m);
+    };
+
+    for (const layer of geom.layers) {
+      const lg = new THREE.Group();
+      lg.userData.layerKey = layer.key;
+      addPartMesh(lg, layer.metal, this.deviceMats.metal, layer.key, true);
+      addPartMesh(lg, layer.matte, this.deviceMats.matte, layer.key, false);
+      addPartMesh(lg, layer.glow, this.deviceMats.glow, layer.key, false);
+
+      for (const fa of layer.fanAnchors) {
+        const rm = new THREE.Mesh(this.fanGeo, this.fanMat);
+        rm.position.set(fa.x, fa.y, fa.z);
+        rm.scale.set(fa.s, 1, fa.s);
+        rm.userData.explodePartKey = layer.key;
+        lg.add(rm);
+        this.explodeLayerMeshes.push(rm);
+        this.explodeRotorMeshes.push({ mesh: rm, phase: fa.x * 2.1 });
+      }
+
+      const box = new THREE.Box3();
+      for (const g of [layer.metal, layer.matte, layer.glow]) {
+        if (!g) continue;
+        if (!g.boundingBox) g.computeBoundingBox();
+        if (g.boundingBox) box.union(g.boundingBox);
+      }
+      if (box.isEmpty()) box.set(new THREE.Vector3(-0.5, -0.1, -0.5), new THREE.Vector3(0.5, 0.1, 0.5));
+
+      // Subtle holographic tray outline under each floating layer (anchors tiny parts visually)
+      const tw = Math.max(0.7, box.max.x - box.min.x) * 1.04;
+      const td = Math.max(0.7, box.max.z - box.min.z) * 1.04;
+      const tcx = (box.min.x + box.max.x) * 0.5;
+      const tcz = (box.min.z + box.max.z) * 0.5;
+      const ty = box.min.y - 0.04;
+      const plate = new THREE.Mesh(this.explodeTrayGeo, this.explodeTrayFillMat);
+      plate.position.set(tcx, ty, tcz);
+      plate.scale.set(tw, 1, td);
+      plate.renderOrder = 3;
+      plate.userData.explodePartKey = layer.key;
+      lg.add(plate);
+      this.explodeLayerMeshes.push(plate);
+      const trayLine = new THREE.LineLoop(this.explodeTrayLoopGeo, this.explodeTrayLineMat);
+      trayLine.position.set(tcx, ty + 0.004, tcz);
+      trayLine.scale.set(tw, 1, td);
+      lg.add(trayLine);
+
+      this.explodeRoot.add(lg);
+      this.explodeLayerMetas.push({ key: layer.key, group: lg, box });
+    }
+    this.explodeCurrentDeviceId = rt.device.id;
+  }
+
+  private focusExplodedViewCamera(rt: DeviceRuntime): void {
+    const n = Math.max(1, this.explodeLayerMetas.length);
+    const gap = this.explodeGapFor(rt.footprint.x);
+    const totalH = 0.35 + (n - 1) * gap + 1.4;
+    const target = new THREE.Vector3(rt.pos.x, rt.pos.y + totalH * 0.42, rt.pos.z);
+    // More frontal angle (elevation ~19°) so vertical layers separate cleanly on screen instead of overlapping from top-down
+    const dir = new THREE.Vector3(0.86, 0.34, 0.95).normalize();
+    const dist = Math.max(16, totalH * 2.35 + rt.footprint.x * 0.85);
+    const camGoal = target.clone().addScaledVector(dir, dist);
+    this.startFlight(camGoal, target, false);
+  }
+
+  private updateExplodeAssembly(dt: number, ui: SceneUiState): void {
+    const trackedId = ui.explodeDeviceId;
+    const rt = trackedId ? this.deviceRtMap.get(trackedId) : undefined;
+
+    if (!trackedId || !rt) {
+      this.resetExplodeVisual();
+      return;
+    }
+
+    if (this.explodeCurrentDeviceId !== trackedId || this.explodeLayerMetas.length === 0) {
+      this.buildExplodeAssemblyFor(rt, this.topology?.policy.fabric ?? 'ib');
+      this.explodeCur = 0;
+      this.explodeLayerMetas.forEach((l) => { l.group.position.y = 0; });
+    }
+
+    if (ui.explodeOpen && (!this.explodeWasOpen || this.lastCameraFramedExplodeId !== trackedId)) {
+      this.focusExplodedViewCamera(rt);
+      this.lastCameraFramedExplodeId = trackedId;
+    }
+    if (!ui.explodeOpen) this.lastCameraFramedExplodeId = null;
+    this.explodeWasOpen = ui.explodeOpen;
+
+    const target = ui.explodeOpen ? Math.max(0.05, Math.min(1, ui.explodeAmount)) : 0;
+    const alpha = 1 - Math.exp(-dt * 6.5);
+    this.explodeCur += (target - this.explodeCur) * alpha;
+    if (Math.abs(target - this.explodeCur) < 0.0015) this.explodeCur = target;
+
+    const show = ui.explodeOpen || this.explodeCur > 0.005;
+    this.explodeRoot.visible = show;
+    this.explodeVisibleDeviceId = show && this.explodeCur > 0.004 ? trackedId : null;
+    if (!show) {
+      this.layerTagOverlay.update([], this.viewW || 1280);
+      return;
+    }
+
+    this.explodeRoot.position.set(rt.pos.x, rt.pos.y, rt.pos.z);
+    const n = this.explodeLayerMetas.length;
+    const gap = this.explodeGapFor(rt.footprint.x);
+    for (let i = 0; i < n; i++) {
+      this.explodeLayerMetas[i].group.position.y = (0.35 + i * gap) * this.explodeCur;
+    }
+
+    // Spin rotors that belong to exploded layers (they ride along with their parent layer group)
+    const angle = this.visualTime * 26;
+    for (const r of this.explodeRotorMeshes) r.mesh.rotation.y = angle + r.phase;
+
+    // Vertical alignment guide lines connecting bottom footprint to top layer
+    this.explodeGuides.visible = this.explodeCur > 0.08;
+    if (this.explodeGuides.visible && n > 0) {
+      const gx = rt.footprint.x * 0.36, gz = rt.footprint.z * 0.36;
+      const y0 = 0;
+      const y1 = (0.35 + (n - 1) * gap) * this.explodeCur + this.explodeLayerMetas[n - 1].box.min.y;
+      const corners = [[-gx, -gz], [gx, -gz], [gx, gz], [-gx, gz]];
+      const arr = this.explodeGuidesGeo.getAttribute('position') as THREE.BufferAttribute;
+      const a = arr.array as Float32Array;
+      for (let c = 0; c < 4; c++) {
+        a[c * 6] = corners[c][0]; a[c * 6 + 1] = y0; a[c * 6 + 2] = corners[c][1];
+        a[c * 6 + 3] = corners[c][0]; a[c * 6 + 4] = y1; a[c * 6 + 5] = corners[c][1];
+      }
+      arr.needsUpdate = true;
+    }
+
+    // Highlight outline box around selected part layer
+    const sel = ui.explodePartKey ? this.explodeLayerMetas.find((l) => l.key === ui.explodePartKey) : undefined;
+    if (sel) {
+      const b = sel.box;
+      this.explodeFrame.visible = true;
+      this.explodeFrame.position.set((b.min.x + b.max.x) / 2, sel.group.position.y + (b.min.y + b.max.y) / 2, (b.min.z + b.max.z) / 2);
+      this.explodeFrame.scale.set(
+        Math.max(0.25, b.max.x - b.min.x + 0.3),
+        Math.max(0.22, b.max.y - b.min.y + 0.3),
+        Math.max(0.25, b.max.z - b.min.z + 0.3),
+      );
+    } else {
+      this.explodeFrame.visible = false;
+    }
+
+    // Clickable DOM layer tags positioned beside each layer
+    if (this.explodeCur > 0.25 && ui.layerVisibility.labels) {
+      const items: LayerTagItem[] = [];
+      const viewW = this.viewW || this.parentEl.clientWidth || 1280;
+      const viewH = this.viewH || this.parentEl.clientHeight || 720;
+      // Camera right axis in world space so labels always sit to the right of each layer on screen
+      const e = this.camera.matrixWorld.elements;
+      const rx = e[0], rz = e[2];
+      for (let i = 0; i < n; i++) {
+        const meta = this.explodeLayerMetas[i];
+        const spec = getExplodedPartSpec(rt.variantKey, meta.key);
+        const cy = (meta.box.min.y + meta.box.max.y) * 0.5;
+        const halfW = Math.hypot(meta.box.max.x - meta.box.min.x, meta.box.max.z - meta.box.min.z) * 0.5 + 0.7;
+        const cxLocal = (meta.box.min.x + meta.box.max.x) * 0.5;
+        const czLocal = (meta.box.min.z + meta.box.max.z) * 0.5;
+        this.explodeProjVec.set(
+          rt.pos.x + cxLocal + rx * halfW,
+          rt.pos.y + meta.group.position.y + cy,
+          rt.pos.z + czLocal + rz * halfW,
+        );
+        this.explodeProjVec.project(this.camera);
+        if (this.explodeProjVec.z < -1 || this.explodeProjVec.z > 1) continue;
+        const sx = (this.explodeProjVec.x * 0.5 + 0.5) * viewW;
+        const sy = (-this.explodeProjVec.y * 0.5 + 0.5) * viewH;
+        const shortName = spec.name.split(/[（(]/)[0];
+        items.push({
+          key: meta.key,
+          label: `L${i + 1} ${shortName}`,
+          color: spec.accent,
+          x: sx,
+          y: sy,
+          active: ui.explodePartKey === meta.key,
+        });
+      }
+      this.layerTagOverlay.update(items, viewW);
+    } else {
+      this.layerTagOverlay.update([], this.viewW || 1280);
     }
   }
 
@@ -3300,6 +3636,7 @@ export class SceneManager implements ISceneManager {
       const rt = this.deviceRuntimes[i];
       const d = rt.device;
       if (rt.isInternal && !ui.layerVisibility.internals && d.id !== selId) continue;
+      if (d.id === this.explodeVisibleDeviceId) continue;
       if (this.labelView.length >= LABEL_CAND_CAP) break;
 
       const m = simState.deviceMetrics[d.id] ?? DEFAULT_DEV_METRIC;
@@ -3558,6 +3895,17 @@ export class SceneManager implements ISceneManager {
 
     this.labelOverlay.dispose();
     this.tooltipOverlay.dispose();
+    this.layerTagOverlay.dispose();
+
+    for (const eg of this.explodeGeomCache.values()) {
+      for (const l of eg.layers) {
+        l.metal?.dispose();
+        l.matte?.dispose();
+        l.glow?.dispose();
+      }
+    }
+    this.explodeGeomCache.clear();
+    this.explodeRoot.removeFromParent();
 
     // Cached variant geometries (shared across topologies)
     for (const vg of this.variantGeoCache.values()) {

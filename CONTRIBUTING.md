@@ -169,7 +169,15 @@ buildPacketHeader(input: PacketHeaderInput): HeaderExplanation
   - **红线**：`GAME_TERMINAL_COMMANDS` 前 8 条必须是**只读巡检命令**（终端侧栏直接点击执行，不能改变策略状态）。
   - `tests/missions.spec.ts` 会遍历执行所有 `QUICK_COMMANDS` 断言不抛异常，新增命令请保证无拓扑/无 QP 等边界状态下也不崩溃。
 
-### E. 新增设备外观或 3D 交互
+### E. 爆炸拆解（Exploded View）分层约定
+
+爆炸拆解复用 `src/game/scene/builders.ts` 的同一批 `PartBucket` 几何代码，通过 `setLayer('<layerKey>')` 把每个物理零件归入对应层，`buildExplodedLayers(variantKey, fabric)` 在捕获模式下产出按层分桶的几何体（正常 `buildVariantGeometry` 不开启捕获、零额外三角形开销）。改建模或加分层时务必遵守：
+
+1. **key 与顺序契约**：每个变体的层 `key` 与从下到上顺序必须与 `src/game/content/explodedParts.ts` 中 `EXPLODED_LAYER_KEYS_BY_VARIANT` 完全一致（右侧部件列表按它渲染）；新增内部隐藏件（如交换机拆开后才露出的主板/ASIC）必须完全包在现有壳体实心体内，保证 `tests/exploded.spec.ts` 的**合拢包围盒 0 误差等价断言**通过。
+2. **部件知识库**：新增层时在 `explodedParts.ts` 的 `SPECS`（或 `IB_SWITCH_OVERRIDES` / `ETH_SWITCH_OVERRIDES`）补齐 `name`/`summary`/`detail`/`tip`/`sectionId`/`keyword`/`accent`。`keyword` 必须真实出现在 `sectionId` 对应百科章节的**正文段落或列表项**里（`detail` 和 `tip` 支持 `**加粗**` 与 `` `代码` `` 内联格式），`tests/exploded.spec.ts` 会逐条校验，防止「百科定位」按钮跳过去找不到高亮段落。
+3. **交互状态**：开关状态由 `GameController.explodeState` 管理并通过 `SceneUiState` 每帧传给 `SceneManager` 做平滑插值（合拢动画保持 `deviceId` 直到 `explodeCur` 归零）；切换硬件、切换编辑模式或重载拓扑会自动复位爆炸态。
+
+### F. 新增设备外观或 3D 交互
 
 - 设备类别、链路介质定义在 `src/game/model.ts`（`DeviceKind`、`LinkMedium`），前端中文标签与颜色映射在 `src/components/format.ts` 及 `src/game/scene/palette.ts`。
 - 所有三维外观在 `src/game/scene/builders.ts` 中通过 Three.js 几何体与程序化 CanvasTexture 构建，并在 `SceneManager.ts` 接入拾取（raycast）、标签与合并渲染。

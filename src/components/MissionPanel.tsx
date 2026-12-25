@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   CheckCircle2,
   ChevronLeft,
@@ -8,14 +8,68 @@ import {
   Play,
   RotateCcw,
   ScanLine,
+  Sliders,
   Star,
   XCircle,
 } from 'lucide-react'
-import { MISSIONS } from '@/game/content/missions'
+import { MISSIONS, stripMissionOrdinal } from '@/game/content/missions'
 import type { MissionDefinition, ObjectiveProgress } from '@/game/model'
 import { formatObjectiveValue, objectiveRatio } from './format'
 import { useUi } from './uiContext'
 import { FoldCard, InlineNotice, Meter } from './uiPrimitives'
+import { requestTrafficPolicySectionOpen } from './TrafficPolicySection'
+
+const STRONG_STYLE = { color: '#e2f5ff', fontWeight: 600 } as const
+const CODE_STYLE = {
+  fontSize: '0.92em',
+  padding: '0 4px',
+  borderRadius: 4,
+  background: 'rgba(56,189,248,0.12)',
+  color: '#7dd3fc',
+  fontFamily: 'ui-monospace, SFMono-Regular, monospace',
+} as const
+
+function renderCodeSpans(chunk: string, keyBase: string): ReactNode[] {
+  const nodes: ReactNode[] = []
+  const codeRe = /`([^`]+)`/g
+  let last = 0
+  let m: RegExpExecArray | null
+  let i = 0
+  while ((m = codeRe.exec(chunk)) !== null) {
+    if (m.index > last) {
+      nodes.push(<Fragment key={`${keyBase}-t${i}`}>{chunk.slice(last, m.index)}</Fragment>)
+    }
+    nodes.push(<code key={`${keyBase}-c${i}`} style={CODE_STYLE}>{m[1]}</code>)
+    last = codeRe.lastIndex
+    i++
+  }
+  if (last < chunk.length) {
+    nodes.push(<Fragment key={`${keyBase}-tend`}>{chunk.slice(last)}</Fragment>)
+  }
+  return nodes
+}
+
+/** Render inline Markdown (**bold**, `code`, including backticks nested inside bold) without dangerouslySetInnerHTML. */
+function renderInlineMd(text: string, keyPrefix: string): ReactNode {
+  if (!text) return null
+  const nodes: ReactNode[] = []
+  const boldRe = /\*\*([\s\S]+?)\*\*/g
+  let last = 0
+  let m: RegExpExecArray | null
+  let k = 0
+  while ((m = boldRe.exec(text)) !== null) {
+    if (m.index > last) {
+      nodes.push(<Fragment key={`${keyPrefix}-p${k}`}>{renderCodeSpans(text.slice(last, m.index), `${keyPrefix}-p${k}`)}</Fragment>)
+    }
+    nodes.push(<strong key={`${keyPrefix}-b${k}`} style={STRONG_STYLE}>{renderCodeSpans(m[1], `${keyPrefix}-b${k}`)}</strong>)
+    last = boldRe.lastIndex
+    k++
+  }
+  if (last < text.length) {
+    nodes.push(<Fragment key={`${keyPrefix}-pend`}>{renderCodeSpans(text.slice(last), `${keyPrefix}-pend`)}</Fragment>)
+  }
+  return nodes
+}
 
 function ObjectiveRow({ item }: { item: ObjectiveProgress }) {
   const scopeLabel = item.scope === 'live' ? '实时' : item.scope === 'validation' ? '验收' : item.scope === 'flag' ? '里程碑' : '策略'
@@ -26,7 +80,7 @@ function ObjectiveRow({ item }: { item: ObjectiveProgress }) {
         <span className="fl-obj-row__icon">
           {item.passed ? <CheckCircle2 size={14} /> : pendingValidation ? <CircleAlert size={13} /> : <span className="fl-radio-dot" />}
         </span>
-        <span className="fl-obj-row__label" title={item.metric}>{item.label}</span>
+        <span className="fl-obj-row__label" title={item.metric}>{renderInlineMd(item.label, `obj-${item.metric}`)}</span>
         <span className="fl-obj-scope">{scopeLabel}</span>
       </div>
       <div className="fl-obj-row__status">
@@ -67,7 +121,7 @@ function MissionMap({ defaultOpen = false }: { defaultOpen?: boolean }) {
             >
               <span className="fl-mission-num">{String(m.index).padStart(2, '0')}</span>
               <span className="fl-mission-map-text">
-                <strong>{m.title}</strong>
+                <strong>{stripMissionOrdinal(m.title)}</strong>
                 <small>{m.subtitle}</small>
               </span>
               <span className="fl-mini-stars">
@@ -102,14 +156,24 @@ function DiagnosisCard() {
 }
 
 export default function MissionPanel() {
-  const { controller, snapshot, pushNotice } = useUi()
-  const [hintText, setHintText] = useState('')
+  const { controller, snapshot, openLeft } = useUi()
+  const [hints, setHints] = useState<string[]>([])
+  const hintText = hints[hints.length - 1] ?? ''
+  const scrollTimersRef = useRef<number[]>([])
   const missionId = snapshot.mission.missionId
   const missionDef: MissionDefinition | undefined = (MISSIONS as MissionDefinition[]).find((m) => m.id === missionId)
 
   useEffect(() => {
-    setHintText('')
+    setHints([])
   }, [missionId])
+
+  useEffect(() => {
+    const timers = scrollTimersRef.current
+    return () => {
+      timers.forEach((id) => window.clearTimeout(id))
+      timers.length = 0
+    }
+  }, [])
 
   if (snapshot.mode !== 'mission' || !missionDef) {
     return (
@@ -136,12 +200,46 @@ export default function MissionPanel() {
   const next = sorted[(idx + 1) % sorted.length]
   const allFlag = missionDef.objectives.length > 0 && missionDef.objectives.every((o) => o.scope === 'flag')
   const isVerbsCheck = missionDef.id === 'm3-verbs-ignite' || missionDef.validation.kind === 'verbs' || allFlag
-  const validationLabel = isVerbsCheck ? '检查任务完成 / 验收' : missionDef.validation.label || '运行验收测试'
+  const rawValidationLabel = missionDef.validation.label || '运行验收测试'
+  const validationLabel = isVerbsCheck
+    ? '检查任务完成 / 验收'
+    : rawValidationLabel.includes('验收') ? rawValidationLabel : `运行验收：${rawValidationLabel}`
   const passedCount = snapshot.mission.objectives.filter((o) => o.passed).length
+
+  const policyObjectiveBlob = [
+    ...missionDef.objectives.map((o) => `${o.metric} ${o.label}`),
+    ...snapshot.mission.objectives.map((o) => `${o.metric} ${o.label}`),
+  ].join(' ')
+  const showPolicyShortcut =
+    missionId === 'm4-pfc-dcqcn' ||
+    missionId === 'm5-ecmp-entropy' ||
+    missionId === 'm8-diy-architect' ||
+    /pfcEnabled|ecnEnabled|kmin|xoff/i.test(policyObjectiveBlob)
+
+  const openPolicyPanel = () => {
+    scrollTimersRef.current.forEach((id) => window.clearTimeout(id))
+    scrollTimersRef.current = []
+    requestTrafficPolicySectionOpen()
+    openLeft('traffic')
+    const t1 = window.setTimeout(() => {
+      document.querySelector('[data-policy-section]')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    }, 120)
+    // Safety net: if smooth scroll was interrupted or panel mounted late, snap it into view before user looks away
+    const t2 = window.setTimeout(() => {
+      const head = Array.from(document.querySelectorAll('.fl-left-panel .fl-fold__head')).find((el) => el.textContent?.includes('路由、拥塞与网络制式'))
+      if (head) {
+        const r = head.getBoundingClientRect()
+        if (r.top < 60 || r.top > 700) {
+          document.querySelector('[data-policy-section]')?.scrollIntoView({ behavior: 'auto', block: 'start' })
+        }
+      }
+    }, 650)
+    scrollTimersRef.current.push(t1, t2)
+  }
 
   return (
     <div className="fl-stack">
-      <section className="fl-card fl-mission-brief">
+      <section className="fl-card fl-mission-brief" style={{ padding: '8px 10px' }}>
         <div className="fl-mission-meta">
           <span className="fl-mode-badge fl-mode-badge--mission">第 {missionDef.index} / {MISSIONS.length} 关</span>
           <span className="fl-difficulty" title={`难度 ${missionDef.difficulty} / 3`}>
@@ -149,22 +247,65 @@ export default function MissionPanel() {
           </span>
           <span className="fl-mission-score">{snapshot.mission.score} 分</span>
         </div>
-        <h3 className="fl-mission-title">{missionDef.title}</h3>
-        <div className="fl-mission-subtitle">{missionDef.subtitle}</div>
-        <div className="fl-tag-row">{missionDef.tags.map((t) => <span key={t} className="fl-tag">{t}</span>)}</div>
-        <p className="fl-body-text">{missionDef.briefing}</p>
-        <details className="fl-story-details">
-          <summary>背景故事与工程现场</summary>
-          <p>{missionDef.story}</p>
-        </details>
-        {missionDef.goalsText.length > 0 && (
-          <div className="fl-goals-box">
-            <div className="fl-mini-label">目标清单</div>
-            <ol>
-              {missionDef.goalsText.map((g, i) => <li key={i}>{g}</li>)}
-            </ol>
+        <h3 className="fl-mission-title" style={{ margin: '5px 0 2px', fontSize: 14 }}>{stripMissionOrdinal(missionDef.title)}</h3>
+        <div className="fl-mission-subtitle">{renderInlineMd(missionDef.subtitle, 'mission-subtitle')}</div>
+        <div className="fl-tag-row" style={{ marginTop: 5 }}>{missionDef.tags.map((t) => <span key={t} className="fl-tag">{t}</span>)}</div>
+
+        <div className="fl-validation-box" style={{ marginTop: 8, padding: 8 }}>
+          {snapshot.validation.active ? (
+            <>
+              <div className="fl-validation-running">
+                <span className="fl-spinner" /> 验收压测中 {Math.round(snapshot.validation.progress * 100)}%
+              </div>
+              <Meter ratio={snapshot.validation.progress} tone="cyan" />
+              <div className="fl-validation-sub">{renderInlineMd(snapshot.validation.label || '正在采集稳态指标，请保持流量与拓扑稳定…', 'val-label')}</div>
+              <button type="button" className="fl-btn fl-btn--danger-ghost fl-btn--block" onClick={controller.cancelValidation}>
+                <XCircle size={14} /> 中止验收
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              className="fl-btn fl-btn--primary fl-btn--validate"
+              style={{ width: '100%', whiteSpace: 'normal', lineHeight: 1.3 }}
+              onClick={controller.runMissionValidation}
+              title="运行关卡验收流程并检查全部目标条件"
+            >
+              <Play size={15} fill="currentColor" /> {validationLabel}
+            </button>
+          )}
+
+          <div className="fl-btn-row fl-btn-row--spaced" style={{ marginTop: 7 }}>
+            <button
+              type="button"
+              className="fl-btn fl-btn--secondary fl-flex-1"
+              onClick={() => {
+                const text = controller.useHint()
+                setHints((prev) => (prev[prev.length - 1] === text ? prev : [...prev, text]))
+              }}
+              title="消耗一次提示次数，显示针对当前关卡的调优提示"
+            >
+              <Lightbulb size={13} /> 使用提示 ({snapshot.mission.hintsUsed})
+            </button>
+            <button type="button" className="fl-btn fl-btn--secondary" onClick={controller.restartMission} title="按关卡初始预设重置拓扑与策略">
+              <RotateCcw size={13} /> 重置本关
+            </button>
           </div>
-        )}
+          {hintText && (
+            <InlineNotice tone="info">
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6, width: '100%' }}>
+                {hints.map((h, i) => (
+                  <div key={i} style={{ display: 'flex', alignItems: 'flex-start', gap: 6 }}>
+                    <Lightbulb size={13} style={{ flexShrink: 0, marginTop: 2 }} />
+                    <span>{renderInlineMd(h, `hint-${i}`)}</span>
+                  </div>
+                ))}
+              </div>
+            </InlineNotice>
+          )}
+          {snapshot.mission.failureReason && <InlineNotice tone="warn">{renderInlineMd(snapshot.mission.failureReason, 'failure-reason')}</InlineNotice>}
+        </div>
+
         {missionDef.costBudget !== undefined && (
           <div className="fl-budget-row" title="拓扑成本积分预算，超过预算可能影响星级或验收条件">
             <span>成本预算</span>
@@ -187,43 +328,39 @@ export default function MissionPanel() {
         </div>
       </section>
 
-      <section className="fl-validation-box">
-        {snapshot.validation.active ? (
-          <>
-            <div className="fl-validation-running">
-              <span className="fl-spinner" /> 验收压测中 {Math.round(snapshot.validation.progress * 100)}%
+      {showPolicyShortcut && (
+        <button
+          type="button"
+          className="fl-btn fl-btn--secondary fl-btn--block"
+          style={{ fontWeight: 600, borderColor: 'rgba(56, 242, 208, 0.45)', background: 'rgba(56, 242, 208, 0.10)', color: '#a7f3d0' }}
+          onClick={openPolicyPanel}
+          title="切换到流量页并展开 PFC / ECN / DCQCN 拥塞控制参数面板"
+        >
+          <Sliders size={14} /> 打开 PFC / ECN / DCQCN 参数面板
+        </button>
+      )}
+
+      <FoldCard title="详细目标说明与背景故事" subtitle="任务简报 · 背景故事 · 目标清单" defaultOpen={false}>
+        <div className="fl-mini-label">任务简报</div>
+        <p className="fl-body-text" style={{ margin: '4px 0 6px' }}>{renderInlineMd(missionDef.briefing, 'briefing')}</p>
+        <details className="fl-story-details">
+          <summary>背景故事与工程现场</summary>
+          <p>{renderInlineMd(missionDef.story, 'story')}</p>
+        </details>
+        {missionDef.goalsText.length > 0 && (
+          <details className="fl-story-details" style={{ marginTop: 8 }}>
+            <summary>目标清单（{missionDef.goalsText.length} 条详细说明）</summary>
+            <div className="fl-goals-box">
+              <ol>
+                {missionDef.goalsText.map((g, i) => <li key={i}>{renderInlineMd(g, `goal-${i}`)}</li>)}
+              </ol>
             </div>
-            <Meter ratio={snapshot.validation.progress} tone="cyan" />
-            <div className="fl-validation-sub">{snapshot.validation.label || '正在采集稳态指标，请保持流量与拓扑稳定…'}</div>
-            <button type="button" className="fl-btn fl-btn--danger-ghost fl-btn--block" onClick={controller.cancelValidation}>
-              <XCircle size={14} /> 中止验收
-            </button>
-          </>
-        ) : (
-          <button type="button" className="fl-btn fl-btn--primary fl-btn--validate" onClick={controller.runMissionValidation} title="运行关卡验收流程并检查全部目标条件">
-            <Play size={16} fill="currentColor" /> {validationLabel}
-          </button>
+          </details>
         )}
+      </FoldCard>
 
-        <div className="fl-btn-row fl-btn-row--spaced">
-          <button
-            type="button"
-            className="fl-btn fl-btn--secondary fl-flex-1"
-            onClick={() => {
-              const text = controller.useHint()
-              setHintText(text)
-            }}
-            title="消耗一次提示次数，显示针对当前关卡的调优提示"
-          >
-            <Lightbulb size={13} /> 使用提示 ({snapshot.mission.hintsUsed})
-          </button>
-          <button type="button" className="fl-btn fl-btn--secondary" onClick={controller.restartMission} title="按关卡初始预设重置拓扑与策略">
-            <RotateCcw size={13} /> 重置本关
-          </button>
-        </div>
-        {hintText && <InlineNotice tone="info"><Lightbulb size={13} /> <span>{hintText}</span></InlineNotice>}
-
-        <div className="fl-btn-row fl-btn-row--spaced">
+      <section className="fl-validation-box" style={{ background: 'rgba(15, 23, 42, 0.45)', borderColor: 'rgba(120, 170, 255, 0.14)' }}>
+        <div className="fl-btn-row fl-btn-row--spaced" style={{ marginTop: 0 }}>
           <button type="button" className="fl-btn fl-btn--ghost fl-flex-1" onClick={() => prev && controller.loadMission(prev.id)} title={`上一关：${prev?.title}`}>
             <ChevronLeft size={13} /> 上一关
           </button>
@@ -231,7 +368,6 @@ export default function MissionPanel() {
             下一关 <ChevronRight size={13} />
           </button>
         </div>
-        {snapshot.mission.failureReason && <InlineNotice tone="warn">{snapshot.mission.failureReason}</InlineNotice>}
         <div className="fl-center-link">
           <button type="button" className="fl-link-btn" onClick={controller.exitToTitle}>返回标题界面</button>
         </div>

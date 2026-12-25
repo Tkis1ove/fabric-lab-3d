@@ -1734,7 +1734,7 @@ export function validateTopology(topology: Topology): TopologyIssue[] {
       const isLidDevice = d.kind === 'ibLeaf' || d.kind === 'ibSpine' || d.kind === 'nic';
       if (!isLidDevice) continue;
       if (d.lid === 0xffff || (d.kind === 'nic' && d.lid <= 0)) {
-        push('error', 'lid-unassigned', `IB 设备 ${d.label} LID 未分配（lid=0x${(d.lid & 0xffff).toString(16)}）：Subnet Manager 尚未完成初始化或子网被修改后未重跑 SM`, [d.id]);
+        push('warn', 'lid-unassigned', `IB 设备 ${d.label} 尚未分配 LID（Subnet Manager 未运行或拓扑刚变更，属上电初始态而非硬件故障）：按 U 或点「启动 SM 扫描」即可下发 LID 与转发表`, [d.id]);
       } else if (d.lid > 0 && d.lid !== 0xffff) {
         const arr = lidOwners.get(d.lid) ?? [];
         arr.push(d);

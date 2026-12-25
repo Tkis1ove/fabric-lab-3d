@@ -219,12 +219,18 @@ try {
     const sc = window.__FABRIC_LAB__.scene;
     const visibleSlots = sc.flowTrailPool.filter((s) => s.mesh.visible && s.curve);
     if (!visibleSlots.length) return null;
+    // Park hero balls at far end (u=0.95) so pipe-body click points don't overlap hero-ball click target
+    for (const s of visibleSlots) s.cycleT = s.travelSec * 0.95;
     for (const slot of visibleSlots) {
       for (const u of [0.35, 0.45, 0.55, 0.25]) {
         const p = slot.curve.getPointAt(u);
         const v = p.clone().project(sc.camera);
         const sx = (v.x * 0.5 + 0.5) * window.innerWidth, sy = (-v.y * 0.5 + 0.5) * window.innerHeight;
         if (sx < 440 || sx > 1260 || sy < 80 || sy > 780) continue;
+        // Also ensure click point is far from hero ball on screen so it exercises pipe-body click (solo), not ball capture
+        const bp = slot.particlePos.clone().project(sc.camera);
+        const bsx = (bp.x * 0.5 + 0.5) * window.innerWidth, bsy = (-bp.y * 0.5 + 0.5) * window.innerHeight;
+        if (Math.hypot(sx - bsx, sy - bsy) < 60) continue;
         sc.onNdcFromClient(sx, sy);
         sc.raycaster.setFromCamera(sc.pointerNdc, sc.camera);
         const hit = sc.raycaster.intersectObject(slot.mesh, false, [])[0];
@@ -256,8 +262,9 @@ try {
   const overSwitchPt = await page.evaluate(() => {
     const sc = window.__FABRIC_LAB__.scene;
     const visibleSlots = sc.flowTrailPool.filter((s) => s.mesh.visible && s.curve);
+    for (const s of visibleSlots) s.cycleT = s.travelSec * 0.05; // keep balls away from mid-pipe click test
     for (const slot of visibleSlots) {
-      for (let k = 5; k <= 95; k += 5) {
+      for (let k = 35; k <= 85; k += 5) {
         const u = k / 100;
         const p = slot.curve.getPointAt(u);
         const v = p.clone().project(sc.camera);
@@ -282,6 +289,42 @@ try {
     await page.waitForTimeout(600);
     const soloOverSw = await page.evaluate(() => window.__FABRIC_LAB__.controller.getUiSnapshot().soloFlowId);
     check(soloOverSw === overSwitchPt.expectedFlowId, 'Channel hovering above switch wins click over device proxy underneath', `expected=${overSwitchPt.expectedFlowId} got=${soloOverSw}`);
+  }
+
+  // 3C. Clicking directly on the glowing hero ball inside glass channel captures a real live packet & opens protocol panel
+  await page.evaluate(() => {
+    const c = window.__FABRIC_LAB__.controller;
+    c.selectPacket(null);
+    c.toggleSoloFlow(null);
+  });
+  await page.waitForTimeout(800);
+  const ballClickPt = await page.evaluate(() => {
+    const sc = window.__FABRIC_LAB__.scene;
+    const s = sc.flowTrailPool.find((x) => x.mesh.visible && x.particleGroup.visible);
+    if (!s) return null;
+    s.cycleT = s.travelSec * 0.5;
+    s.curve.getPointAt(0.5, s.particlePos);
+    s.particleGroup.position.copy(s.particlePos);
+    const v = s.particlePos.clone().project(sc.camera);
+    const sx = (v.x * 0.5 + 0.5) * window.innerWidth, sy = (-v.y * 0.5 + 0.5) * window.innerHeight;
+    sc.onNdcFromClient(sx, sy);
+    sc.raycaster.setFromCamera(sc.pointerNdc, sc.camera);
+    const distToRay = Math.sqrt(sc.raycaster.ray.distanceSqToPoint(s.particlePos));
+    return { sx, sy, flowId: s.flowId, distToRay, radius: s.channelRadius, inBounds: sx > 320 && sx < 1260 && sy > 60 && sy < 780 };
+  });
+  if (ballClickPt && ballClickPt.inBounds) {
+    await page.mouse.click(ballClickPt.sx, ballClickPt.sy);
+    await page.waitForTimeout(600);
+    const capInfo = await page.evaluate(() => ({
+      packetId: window.__FABRIC_LAB__.controller.getUiSnapshot().selection.packetId,
+      rightTabText: document.querySelector('.fl-right-panel .fl-panel-tab.is-active')?.textContent || '',
+      hasLiveHeader: document.body.textContent.includes('正在解剖选中飞行包'),
+    }));
+    check(capInfo.packetId !== null && capInfo.rightTabText.includes('协议栈') && capInfo.hasLiveHeader,
+      'Clicking glowing hero ball in 3D captures a live data packet and opens protocol header view',
+      JSON.stringify(capInfo));
+  } else {
+    check(false, 'Hero ball screen point available for click-capture test', JSON.stringify(ballClickPt));
   }
 
   // 4. Multi-flow shared-link lane clearance & hardware clearance

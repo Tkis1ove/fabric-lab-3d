@@ -2546,6 +2546,23 @@ export class SceneManager implements ISceneManager {
     if (button === 2) {
       if (devId !== null) { this.focusDevice(devId); return; }
     } else if (button === 0) {
+      // Clicking directly on a glass channel's glowing hero ball captures a real live data packet from that flow
+      let heroFlowId: string | null = null;
+      let heroDist = Infinity;
+      let heroRadius = 0.3;
+      if (this.flowTrailGroup.visible) {
+        this.raycaster.setFromCamera(this.pointerNdc, this.camera);
+        for (const s of this.flowTrailPool) {
+          if (!s.mesh.visible || !s.particleGroup.visible || !s.flowId) continue;
+          const rHit = s.channelRadius * 1.85;
+          const dSq = this.raycaster.ray.distanceSqToPoint(s.particlePos);
+          if (dSq < rHit * rHit) {
+            const dCam = this.raycaster.ray.origin.distanceTo(s.particlePos);
+            if (dCam < heroDist) { heroDist = dCam; heroFlowId = s.flowId; heroRadius = s.channelRadius; }
+          }
+        }
+      }
+
       // Closest hit wins between a glass flow channel and hardware proxy:
       // pipes hover ABOVE switch lids, so clicking a pipe above a switch must focus the flow (not select the switch underneath).
       let chFlowId: string | null = null;
@@ -2560,6 +2577,10 @@ export class SceneManager implements ISceneManager {
           const hit = this.hitBuf[0];
           if (hit) { chFlowId = (hit.object.userData.flowId as string | undefined) ?? null; chDist = hit.distance; }
         }
+      }
+      if (heroFlowId && heroDist - heroRadius <= devDist + 0.5 && heroDist - heroRadius <= chDist + 0.6) {
+        this.callbacks.onHeroParticleClick?.(heroFlowId);
+        return;
       }
       if (chFlowId && chDist <= devDist + 0.05) {
         this.callbacks.onFlowChannelClick?.(chFlowId);
@@ -4541,6 +4562,12 @@ export class SceneManager implements ISceneManager {
         if (totalDevices < 45 || distSq < 48 * 48 || (focusHost !== null && d.hostId === focusHost)) {
           prio = Math.max(prio, focusHost !== null && d.hostId === focusHost ? 560 : 340);
         }
+      } else if (rt.isInternal && (d.kind === 'cpu' || d.kind === 'pcieSwitch' || d.kind === 'nvSwitch')) {
+        // On-board chip labels (CPU Root Complex / PCIe Switch / NVSwitch) so DRAM detours & bridge paths are locatable;
+        // priority below GPU/NIC + greedy screen-space de-overlap keeps them from covering GPU labels.
+        if (distSq < 85 * 85 || (focusHost !== null && d.hostId === focusHost)) {
+          prio = Math.max(prio, focusHost !== null && d.hostId === focusHost ? 545 : 295);
+        }
       } else if (prio === 0 && distSq < 25 * 25) {
         prio = 260;
       }
@@ -4562,7 +4589,8 @@ export class SceneManager implements ISceneManager {
       const loadPct = Math.round(Math.max(0, Math.min(1, m.utilization)) * 100);
       cand.text = this.labelTextFor(rt, loadPct);
 
-      // Badges: QP/ERR > OFF > PFC pause > source > SM sweep
+      // Badges: ERR/OFF > PFC pause > NIC waiting for Subnet Manager (normal INIT pre-LID state) > source > SM sweep
+      const nicAwaitingSm = d.kind === 'nic' && !m.lftReady && (this.topology?.policy.fabric === 'ib' || d.lid === 0xffff);
       if (m.hasError || hasErr) {
         if (!d.enabled) {
           cand.badge = 'OFF';
@@ -4574,6 +4602,9 @@ export class SceneManager implements ISceneManager {
       } else if (rt.pausedFlag) {
         cand.badge = 'PFC';
         cand.badgeColor = SEM.pfc;
+      } else if (nicAwaitingSm) {
+        cand.badge = '待SM';
+        cand.badgeColor = '#f59e0b';
       } else if (isPend) {
         cand.badge = '源';
         cand.badgeColor = SEM.sm;

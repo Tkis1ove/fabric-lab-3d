@@ -86,6 +86,8 @@ export function FoldCard({
   title,
   subtitle,
   defaultOpen = false,
+  open,
+  onOpenChange,
   children,
   className = '',
   badge,
@@ -93,22 +95,34 @@ export function FoldCard({
   title: string
   subtitle?: string
   defaultOpen?: boolean
+  open?: boolean
+  onOpenChange?: (open: boolean) => void
   children: ReactNode
   className?: string
   badge?: ReactNode
 }) {
-  const [open, setOpen] = useState(defaultOpen)
+  const [innerOpen, setInnerOpen] = useState(defaultOpen)
+  const isOpen = open !== undefined ? open : innerOpen
   return (
     <section className={`fl-fold ${className}`}>
-      <button type="button" className="fl-fold__head" onClick={() => setOpen((v) => !v)} aria-expanded={open}>
-        <span className="fl-fold__chevron">{open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}</span>
+      <button
+        type="button"
+        className="fl-fold__head"
+        onClick={() => {
+          const next = !isOpen
+          if (open === undefined) setInnerOpen(next)
+          onOpenChange?.(next)
+        }}
+        aria-expanded={isOpen}
+      >
+        <span className="fl-fold__chevron">{isOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}</span>
         <span className="fl-fold__titles">
           <span className="fl-fold__title">{title}</span>
           {subtitle && <span className="fl-fold__sub">{subtitle}</span>}
         </span>
         {badge && <span className="fl-fold__badge" onClick={(e) => e.stopPropagation()}>{badge}</span>}
       </button>
-      {open && <div className="fl-fold__body">{children}</div>}
+      {isOpen && <div className="fl-fold__body">{children}</div>}
     </section>
   )
 }

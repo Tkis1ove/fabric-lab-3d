@@ -92,29 +92,28 @@ export default function PresetModal({ onClose }: { onClose: () => void }) {
                 <span className="fl-mode-badge">{selected.category}</span>
                 <h3>{selected.name}</h3>
                 <p>{selected.description}</p>
-                <code className="fl-preset-id">preset id: {selected.id}</code>
               </div>
 
               <div className="fl-preset-form-grid">
-                <label className="fl-field">
-                  <span>服务器数量 nodeCount（1~16）</span>
+                <label className="fl-field" title="nodeCount：服务器节点数量（1~16）">
+                  <span>服务器节点数 (1~16)</span>
                   <input type="number" min={1} max={16} value={params.nodeCount ?? selected.defaultParams?.nodeCount ?? 4} onChange={(e) => patchNum('nodeCount', e.target.value)} />
                   <small className="fl-field-hint">单机/固定机架预设由生成器决定是否采用</small>
                 </label>
-                <label className="fl-field">
+                <label className="fl-field" title="gpusPerNode：每台服务器配置的 GPU 数量">
                   <span>每机 GPU 数</span>
                   <select value={params.gpusPerNode ?? selected.defaultParams?.gpusPerNode ?? 8} onChange={(e) => patchNum('gpusPerNode', e.target.value)}>
                     {[1, 2, 4, 8, 16].map((n) => <option key={n} value={n}>{n} GPU / 机</option>)}
                   </select>
                 </label>
-                <label className="fl-field">
+                <label className="fl-field" title="networkSpeedGbps：网络端口标称速率">
                   <span>网络端口速率</span>
                   <select value={params.networkSpeedGbps ?? selected.defaultParams?.networkSpeedGbps ?? 400} onChange={(e) => patchNum('networkSpeedGbps', e.target.value)}>
                     {[100, 200, 400, 800].map((s) => <option key={s} value={s}>{s} Gb/s</option>)}
                   </select>
                 </label>
-                <label className="fl-field">
-                  <span>收敛比 oversubscription</span>
+                <label className="fl-field" title="oversubscription：收敛比，下行带宽与上行带宽之比，1:1 表示无阻塞">
+                  <span>收敛比</span>
                   <select value={params.oversubscription ?? selected.defaultParams?.oversubscription ?? 1} onChange={(e) => patchNum('oversubscription', e.target.value)}>
                     <option value={1}>1 : 1（无阻塞）</option>
                     <option value={1.5}>1.5 : 1</option>
@@ -122,26 +121,26 @@ export default function PresetModal({ onClose }: { onClose: () => void }) {
                     <option value={4}>4 : 1</option>
                   </select>
                 </label>
-                <label className="fl-field">
-                  <span>GPU 板型 formFactor</span>
+                <label className="fl-field" title="formFactor：GPU 封装与板卡形态">
+                  <span>GPU 板型</span>
                   <select value={params.formFactor ?? selected.defaultParams?.formFactor ?? 'sxm'} onChange={(e) => setParams((p) => ({ ...p, formFactor: e.target.value as 'sxm' | 'pcie' }))}>
                     <option value="sxm">SXM（NVSwitch 全互联基板）</option>
                     <option value="pcie">PCIe 双宽卡（PCIe Switch / RC）</option>
                   </select>
                 </label>
-                <label className="fl-field">
-                  <span>PCIe 代数</span>
+                <label className="fl-field" title="pcieGen：PCIe 总线代次">
+                  <span>PCIe 代次</span>
                   <select value={params.pcieGen ?? selected.defaultParams?.pcieGen ?? 5} onChange={(e) => patchNum('pcieGen', e.target.value)}>
                     {[4, 5, 6, 7].map((g) => <option key={g} value={g}>PCIe Gen{g}</option>)}
                   </select>
                 </label>
-                <label className="fl-field">
+                <label className="fl-field" title="nvlinkGen：NVLink 互连代次">
                   <span>NVLink 代次</span>
                   <select value={params.nvlinkGen ?? selected.defaultParams?.nvlinkGen ?? 4} onChange={(e) => patchNum('nvlinkGen', e.target.value)}>
                     {[4, 5, 6].map((g) => <option key={g} value={g}>NVLink Gen{g}</option>)}
                   </select>
                 </label>
-                <label className="fl-field">
+                <label className="fl-field" title="leafRadix：Leaf 交换机下行端口基数（留空由生成器自动计算）">
                   <span>Leaf 交换基数（可选）</span>
                   <input
                     type="number"
@@ -158,10 +157,23 @@ export default function PresetModal({ onClose }: { onClose: () => void }) {
                 </label>
               </div>
 
-              <div className="fl-preset-param-preview">
-                <span>有效参数快照：</span>
-                <code>{JSON.stringify({ ...selected.defaultParams, ...params })}</code>
-              </div>
+              <details className="fl-preset-param-preview" style={{ padding: '6px 10px', wordBreak: 'normal' }}>
+                <summary style={{ cursor: 'pointer', userSelect: 'none', fontSize: 11, color: 'var(--fl-muted)' }}>高级 · 查看生成的参数 JSON</summary>
+                <pre
+                  style={{
+                    margin: '6px 0 0',
+                    maxHeight: 120,
+                    overflow: 'auto',
+                    fontSize: 10.5,
+                    lineHeight: 1.5,
+                    color: 'var(--fl-cyan)',
+                    whiteSpace: 'pre-wrap',
+                    wordBreak: 'break-all',
+                  }}
+                >
+                  {JSON.stringify({ ...selected.defaultParams, ...params }, null, 2)}
+                </pre>
+              </details>
 
               <div className="fl-preset-actions">
                 <button type="button" className="fl-btn fl-btn--primary fl-btn--validate" onClick={loadIntoSandbox}>

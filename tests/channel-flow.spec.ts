@@ -257,3 +257,70 @@ describe('Hero particle telemetry & priority wiring', () => {
     }
   });
 });
+
+describe('Playtest regression fixes (mission title dedup, packet capture, SM pre-init state)', () => {
+  it('stripMissionOrdinal removes duplicate Chinese ordinals cleanly', async () => {
+    const { stripMissionOrdinal } = await import('../src/game/content/missions');
+    expect(stripMissionOrdinal('第一关：被绕远的机内直连')).toBe('被绕远的机内直连');
+    expect(stripMissionOrdinal('第四关：在无尘与公平之间走钢丝')).toBe('在无尘与公平之间走钢丝');
+    expect(stripMissionOrdinal('纯标题')).toBe('纯标题');
+  });
+
+  it('inspectFlowPacket captures a real in-flight data packet for a flow and sets inspectedHeader flag', () => {
+    const { e, c } = setupRoceCluster();
+    try {
+      expect(c.getUiSnapshot().flags.inspectedHeader ?? 0).toBe(0);
+      const flowId = startSoloFlow(c, e);
+      drive(c, 0.5);
+      const ok = c.inspectFlowPacket(flowId);
+      expect(ok).toBe(true);
+      const snap = c.getUiSnapshot();
+      expect(snap.selection.packetId).not.toBeNull();
+      expect(snap.packetDetail).toBeTruthy();
+      expect(snap.flags.inspectedHeader).toBe(1);
+    } finally {
+      c.dispose();
+    }
+  });
+
+  it('markHeaderInspected sets milestone without selecting a 3D token and is idempotent', () => {
+    const { c } = setupRoceCluster();
+    try {
+      expect(c.getUiSnapshot().flags.inspectedHeader ?? 0).toBe(0);
+      c.markHeaderInspected();
+      expect(c.getUiSnapshot().flags.inspectedHeader).toBe(1);
+      expect(c.getUiSnapshot().selection.packetId).toBeNull();
+      c.markHeaderInspected();
+      expect(c.getUiSnapshot().flags.inspectedHeader).toBe(1);
+    } finally {
+      c.dispose();
+    }
+  });
+
+  it('IB NIC awaiting Subnet Manager is normal pre-init state (smReady=false, not hardware error, no error-severity topology issue)', () => {
+    const scene = makeMockScene();
+    const e = new SimEngine();
+    const c = new GameController(scene as never, e as never, makeAudio() as never);
+    try {
+      c.loadMission('m3-verbs-ignite');
+      drive(c, 1.2);
+      const snap = c.getUiSnapshot();
+      const nics = snap.topology.devices.filter((d) => d.kind === 'nic');
+      expect(nics.length).toBeGreaterThan(0);
+      for (const n of nics) {
+        const m = e.getDeviceMetric(n.id);
+        expect(m?.hasError).toBe(false);
+        expect(m?.smReady).toBe(false);
+      }
+      expect(snap.topologyIssues.some((i) => i.severity === 'error' && i.code === 'lid-unassigned')).toBe(false);
+      // M3 A/B endpoint NICs should be paired on the same rail across different hosts
+      expect(snap.verbs.a.nicId && snap.verbs.b.nicId).toBeTruthy();
+      const aNic = snap.topology.devices.find((d) => d.id === snap.verbs.a.nicId)!;
+      const bNic = snap.topology.devices.find((d) => d.id === snap.verbs.b.nicId)!;
+      expect(aNic.hostId).not.toBe(bNic.hostId);
+      expect(aNic.rail).toBe(bNic.rail);
+    } finally {
+      c.dispose();
+    }
+  });
+});

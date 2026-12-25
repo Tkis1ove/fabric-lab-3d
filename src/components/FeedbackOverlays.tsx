@@ -1,4 +1,5 @@
-import { Check, Compass, Lightbulb, X } from 'lucide-react'
+import { useEffect, useRef } from 'react'
+import { Check, Compass, Crosshair, Lightbulb, PackageSearch, SlidersHorizontal, X } from 'lucide-react'
 import Modal from './Modal'
 import type { NoticeTone } from './uiContext'
 import { useUi } from './uiContext'
@@ -10,10 +11,40 @@ export interface LocalNotice {
 }
 
 export function TutorialOverlay() {
-  const { controller, snapshot } = useUi()
+  const { controller, snapshot, openLeft, openRight, pushNotice } = useUi()
   const t = snapshot.tutorial
+  const scrollTimerRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (scrollTimerRef.current !== null) window.clearTimeout(scrollTimerRef.current)
+    }
+  }, [])
+
   if (!t.active) return null
   const step = t.steps[t.stepIndex]
+
+  const locateGatePanel = () => {
+    openLeft('traffic')
+    if (scrollTimerRef.current !== null) window.clearTimeout(scrollTimerRef.current)
+    scrollTimerRef.current = window.setTimeout(() => {
+      scrollTimerRef.current = null
+      const heads = Array.from(document.querySelectorAll<HTMLButtonElement>('.fl-left-panel .fl-fold__head'))
+      const gateHead = heads.find((el) => el.textContent?.includes('高级机内门禁'))
+      const target = gateHead || document.querySelector<HTMLElement>('[data-acs-gate]')
+      target?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    }, 150)
+  }
+
+  const captureActivePacket = () => {
+    const ok = controller.inspectFlowPacket(snapshot.soloFlowId)
+    if (ok) {
+      openRight('protocol')
+    } else {
+      pushNotice('当前没有在途数据包可抓：请先发起一条流量，或点「打开协议栈抓包」在手动组包里点击任意字节段查看字段。', 'warn')
+    }
+  }
+
   return (
     <aside className="fl-tutorial-card" aria-live="polite">
       <div className="fl-tutorial-head">
@@ -25,6 +56,36 @@ export function TutorialOverlay() {
           <h3 className="fl-tutorial-title">{step.title}</h3>
           <p className="fl-tutorial-body">{step.body}</p>
         </>
+      )}
+      {t.stepIndex === 2 && (
+        <div style={{ marginTop: 8, paddingTop: 8, borderTop: '1px solid rgba(120,170,255,.14)' }}>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+            <button
+              type="button"
+              className="fl-btn fl-btn--tiny fl-btn--secondary"
+              onClick={() => controller.updatePolicy({ acsRedirect: !snapshot.topology.policy.acsRedirect })}
+              title={`当前 ACS Redirect：${snapshot.topology.policy.acsRedirect ? '开启（点击关闭观察绕路）' : '关闭（再次点击重新开启完成对比）'}`}
+            >
+              <SlidersHorizontal size={11} /> 切换 ACS Redirect 开关
+            </button>
+            <button type="button" className="fl-btn fl-btn--tiny fl-btn--ghost" onClick={locateGatePanel}>
+              <Crosshair size={11} /> 定位门禁面板
+            </button>
+          </div>
+          <div style={{ marginTop: 5, fontSize: 10, lineHeight: 1.45, color: '#9db5d8' }}>
+            当前 ACS Redirect：{snapshot.topology.policy.acsRedirect ? '开启 — 先点一次关闭看绕路，再点一次开启即可完成本步' : '已关闭 — 再点一次重新开启即可完成本步'}
+          </div>
+        </div>
+      )}
+      {t.stepIndex === 3 && (
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 8 }}>
+          <button type="button" className="fl-btn fl-btn--tiny fl-btn--secondary" onClick={() => openRight('protocol')}>
+            <PackageSearch size={11} /> 打开协议栈抓包
+          </button>
+          <button type="button" className="fl-btn fl-btn--tiny fl-btn--primary" onClick={captureActivePacket}>
+            直接帮我抓一个包
+          </button>
+        </div>
       )}
       <div className="fl-tutorial-dots" aria-label="导览步骤进度">
         {t.steps.map((s, i) => (

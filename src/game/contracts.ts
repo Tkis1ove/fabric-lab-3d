@@ -217,6 +217,8 @@ export interface IGameController {
   selectDevice: (id: string | null) => void;
   selectLink: (id: string | null) => void;
   selectPacket: (id: number | null) => void;
+  inspectFlowPacket: (flowId: string | null) => boolean;
+  markHeaderInspected: () => void;
   clearSelection: () => void;
   toggleExplode: (deviceId?: string | null) => void;
   setExplodeAmount: (amount: number) => void;

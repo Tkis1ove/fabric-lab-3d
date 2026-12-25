@@ -398,6 +398,7 @@ export interface DeviceMetric {
   activeFlows: number;
   hasError: boolean;
   lftReady: boolean;
+  smReady?: boolean; // false while IB subnet manager has not yet assigned LID/LFT — normal pre-init state, not hardware failure
 }
 
 export interface LinkMetric {
@@ -502,6 +503,8 @@ export interface FlowSummary {
   errorCode?: string;
   pathLabels: string[];
   color: string;
+  pathLinkIds?: readonly string[];
+  priority?: number;
 }
 
 export interface QpSummary {
@@ -861,4 +864,5 @@ export interface SceneCallbacks {
   onMoveDevice: (id: string, x: number, z: number) => void;
   onExplodePartClick?: (partKey: string | null) => void;
   onFlowChannelClick?: (flowId: string) => void;
+  onHeroParticleClick?: (flowId: string) => void;
 }

@@ -39,6 +39,13 @@ function normalizeQuickCommands(raw: unknown): { cmd: string; label: string; des
   return out
 }
 
+function splitLegendBlock(output: string): { body: string; legend: string | null } {
+  const match = /\r?\nLegend:\r?\n/.exec(output)
+  if (!match) return { body: output, legend: null }
+  const legend = output.slice(match.index + match[0].length).trimEnd()
+  return { body: output.slice(0, match.index), legend: legend || '暂无额外字段说明。' }
+}
+
 export default function TerminalDrawer() {
   const { controller, snapshot, terminalOpen, setTerminalOpen } = useUi()
   const [input, setInput] = useState('')
@@ -47,6 +54,7 @@ export default function TerminalDrawer() {
   const historyRef = useRef<string[]>([])
   const inputRef = useRef<HTMLInputElement>(null)
   const outputRef = useRef<HTMLDivElement>(null)
+  const lastEntryRef = useRef<HTMLDivElement | null>(null)
   const timersRef = useRef<Set<number>>(new Set())
 
   useEffect(() => {
@@ -72,10 +80,25 @@ export default function TerminalDrawer() {
     return () => window.clearTimeout(t)
   }, [terminalOpen])
 
+  const scrollToLatestStart = () => {
+    const container = outputRef.current
+    if (!container) return
+    const target = lastEntryRef.current
+    if (!target) {
+      container.scrollTop = container.scrollHeight
+      return
+    }
+    const top = target.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop
+    container.scrollTop = Math.max(0, top - 6)
+  }
+
+  const latestHistoryItem = snapshot.terminalHistory[snapshot.terminalHistory.length - 1]
+
   useEffect(() => {
-    const el = outputRef.current
-    if (el && terminalOpen) el.scrollTop = el.scrollHeight
-  }, [snapshot.terminalHistory.length, terminalOpen])
+    if (!terminalOpen) return
+    const raf = window.requestAnimationFrame(() => scrollToLatestStart())
+    return () => window.cancelAnimationFrame(raf)
+  }, [latestHistoryItem, terminalOpen])
 
   if (!terminalOpen) return null
 
@@ -91,7 +114,7 @@ export default function TerminalDrawer() {
     setHistoryTick((n) => n + 1)
     const timer = window.setTimeout(() => {
       timersRef.current.delete(timer)
-      if (outputRef.current) outputRef.current.scrollTop = outputRef.current.scrollHeight
+      scrollToLatestStart()
     }, 30)
     timersRef.current.add(timer)
   }
@@ -119,12 +142,26 @@ export default function TerminalDrawer() {
         <div className="fl-terminal-shell">
           <div className="fl-term-output" ref={outputRef} aria-live="polite">
             <div className="fl-term-welcome">Fabric Lab Simulation Shell · 输入 <code>help</code> 查看命令；↑/↓ 翻阅历史，Tab 自动补全，Esc 或反引号关闭</div>
-            {snapshot.terminalHistory.map((item, i) => (
-              <div key={i} className="fl-term-entry">
-                <div className="fl-term-cmd"><span>fabric-lab:~$</span> {item.cmd}</div>
-                {item.output && <pre className="fl-term-out">{item.output}</pre>}
-              </div>
-            ))}
+            {snapshot.terminalHistory.map((item, i) => {
+              const { body, legend } = splitLegendBlock(item.output || '')
+              const isLast = i === snapshot.terminalHistory.length - 1
+              return (
+                <div key={i} className="fl-term-entry" ref={isLast ? lastEntryRef : undefined}>
+                  <div className="fl-term-cmd"><span>fabric-lab:~$</span> {item.cmd}</div>
+                  {item.output && (legend !== null ? (
+                    <>
+                      {body && <pre className="fl-term-out">{body}</pre>}
+                      <details style={{ marginTop: 4, fontSize: 10, color: 'var(--fl-muted)' }}>
+                        <summary style={{ cursor: 'pointer', userSelect: 'none', color: '#8fb8d8' }}>字段含义说明 Legend</summary>
+                        <pre className="fl-term-out" style={{ marginTop: 4, color: '#9db2d0', fontSize: 10 }}>{legend}</pre>
+                      </details>
+                    </>
+                  ) : (
+                    <pre className="fl-term-out">{item.output}</pre>
+                  ))}
+                </div>
+              )
+            })}
             {snapshot.terminalHistory.length === 0 && <div className="fl-term-entry"><div className="fl-term-cmd"><span>fabric-lab:~$</span> help</div><pre className="fl-term-out">提示：点击下方快捷命令 chips 可免打字直接执行。</pre></div>}
           </div>
           <div className="fl-term-input-row">
@@ -189,7 +226,7 @@ export default function TerminalDrawer() {
         </aside>
       </div>
 
-      <div className="fl-term-chips" aria-label="快捷命令">
+      <div className="fl-term-chips" aria-label="快捷命令" style={{ flexWrap: 'wrap', overflowX: 'visible', overflowY: 'auto', maxHeight: 58, rowGap: 4, alignContent: 'flex-start' }}>
         <span className="fl-term-chips-label"><ChevronRight size={11} /> 点击执行</span>
         {QUICK_CHIPS.map((cmd) => (
           <button key={cmd} type="button" className="fl-chip fl-chip--small fl-term-chip" onClick={() => execute(cmd)} title={`执行：${cmd}`}>{cmd}</button>

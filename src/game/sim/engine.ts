@@ -1034,7 +1034,7 @@ export class SimEngine implements ISimEngine {
   private createDeviceMetric(): DeviceMetric {
     return {
       txGbps: 0, rxGbps: 0, utilization: 0, queueMb: 0, smBusyPct: 0, hbmUtilPct: 0,
-      activeFlows: 0, hasError: false, lftReady: true,
+      activeFlows: 0, hasError: false, lftReady: true, smReady: true,
     };
   }
 
@@ -5179,6 +5179,8 @@ export class SimEngine implements ISimEngine {
         progress, bytesDoneMb: g.bytesDeliveredLogical / 1e6,
         rateGbps: Math.max(0, g.measuredGbps), status: g.status, statusText,
         pathLabels: g.pathLabels, color: g.color,
+        pathLinkIds: g.pathLinkIdsFull,
+        priority: g.subFlows[0]?.prio ?? (g.isTcp ? 0 : this.topology.policy.pfcPriority),
       };
       if (g.opcode) summary.opcode = g.opcode;
       if (g.algo) summary.algo = g.algo;
@@ -5596,7 +5598,8 @@ export class SimEngine implements ISimEngine {
       }
       m.utilization = capGbps > 0 ? Math.min(1, m.txGbps / capGbps) : 0;
       m.activeFlows = devFlowsCnt.get(d.id) || 0;
-      m.hasError = !d.enabled || (d.kind === 'nic' && this.isIbNic(d) && !this.smReady && p.fabric === 'ib');
+      m.hasError = !d.enabled;
+      m.smReady = this.smReady;
       const isIbDev = d.kind === 'ibLeaf' || d.kind === 'ibSpine' || (d.kind === 'nic' && (this.isIbNic(d) || p.fabric === 'ib' && d.lid !== 0));
       m.lftReady = isIbDev && p.fabric === 'ib' ? (this.smReady && d.lid > 0 && d.lid !== 0xffff) : true;
       if (d.kind === 'gpu') {

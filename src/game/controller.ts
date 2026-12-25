@@ -20,7 +20,7 @@ import { GameStateMachine } from './state';
 import { AudioSystem } from './audio';
 import { storage } from './storage';
 import * as topo from './sim/topology';
-import { MISSIONS } from './content/missions';
+import { MISSIONS, stripMissionOrdinal } from './content/missions';
 import { heroPartKeyForDevice } from './content/explodedParts';
 
 const SAVE_KEY = 'fabric-lab-progress-v1';
@@ -310,7 +310,14 @@ export class GameController implements IGameController {
     this.startAttractTraffic();
     this.rebuildSnapshot();
     window.addEventListener('keydown', this.onKeyDown);
+    window.addEventListener('pointerdown', this.onWindowPointerDownCapture, true);
   }
+
+  private lastSelectPointerDownAt = 0;
+  private readonly onWindowPointerDownCapture = (e: PointerEvent): void => {
+    const t = e.target as HTMLElement | null;
+    if (t && typeof t.closest === 'function' && t.closest('select')) this.lastSelectPointerDownAt = performance.now();
+  };
 
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
@@ -791,10 +798,14 @@ export class GameController implements IGameController {
         for (const d of this.topology.devices) if (d.kind === 'nic') d.lid = 0xffff;
         this.engine.setTopology(this.topology, { preservePolicy: true });
       }
-      // Fresh RDMA lab endpoints on two different hosts, deliberately unconfigured for the player to bring up.
+      // Fresh RDMA lab endpoints on two different hosts on the SAME rail (rail-0 ↔ rail-0 keeps pairing intuitive).
       const nics = this.topology.devices.filter((d) => d.kind === 'nic');
       if (nics.length >= 2) {
-        this.engine.setVerbsEndpoints(nics[0].id, nics[nics.length - 1].id);
+        const aNic = nics.find((n) => n.rail === 0) || nics[0];
+        const bNic = nics.find((n) => n.hostId !== aNic.hostId && n.rail === aNic.rail)
+          || nics.find((n) => n.hostId !== aNic.hostId)
+          || nics[nics.length - 1];
+        this.engine.setVerbsEndpoints(aNic.id, bNic.id);
         this.engine.verbsResetAll();
       }
     }
@@ -821,7 +832,7 @@ export class GameController implements IGameController {
     this.scene.focusOverview();
     if (this.fsm.state !== 'playing') this.transition('playing');
     this.audio.sfx('pickup');
-    this.pushToast(`已载入第 ${def.index} 关：${def.title}`, 'info');
+    this.pushToast(`已载入第 ${def.index} 关：${stripMissionOrdinal(def.title)}`, 'info');
     this.emit();
   };
 
@@ -870,16 +881,19 @@ export class GameController implements IGameController {
   };
 
   startTutorial = (): void => {
+    const prevToastIds = new Set(this.toasts.map((t) => t.id));
     this.loadMission('m1-pcie-p2p');
+    // Suppress loadMission's intermediate load toast so starting the tour yields one clean toast instead of a stack.
+    this.toasts = this.toasts.filter((t) => prevToastIds.has(t.id));
     this.tutorialGdrOffSeen = false;
     this.tutorial = {
       active: true, stepIndex: 0,
       steps: [
-        { title: '第一步：摸一摸机内硬件', body: '在 3D 机箱里点击一块 GPU（右侧出现检查器），观察金色 PCIe 链路与交换芯片。滚轮缩放、右键平移、左键旋转。', done: false },
-        { title: '第二步：发起一条数据流', body: '在左侧切到「流量」页，点击「RDMA Write 压测」或「本机 P2P 测试」，看数据块沿着真实物理链路流动。', done: false },
-        { title: '第三步：开关 GPUDirect 对比路径', body: '在「流量」面板把 GPUDirect (gdr) 关掉再发流，注意数据先拐进 CPU/主机 DRAM 再折返；然后再把 GDR 打开。', done: false },
-        { title: '第四步：抓包解剖', body: '点击场景中一枚飞行的彩色数据块，或在右侧「协议栈」页使用手动组包。看清每个字节的归属。', done: false },
-        { title: '第五步：像运维一样用命令行', body: '按键盘左上角的反引号 ` 打开仿真终端，输入 nvidia-smi topo -m 或 lspci -tv 查看拓扑矩阵。', done: false },
+        { title: '第一步：摸一摸机内硬件', body: '在 3D 机箱里点击一块 GPU（右侧出现检查器、本体微发光），看芯片标签找到 CPU/PCIe Switch。左键旋转、滚轮缩放、右键平移。', done: false },
+        { title: '第二步：发起一条数据流', body: '在左侧切到「流量」页，点击「本机 P2P 测试」或「RDMA Write 压测」，看发光小球沿玻璃通道在芯片之间流动。', done: false },
+        { title: '第三步：对比机内直连与绕 DRAM', body: '机内 GPU↔GPU 走直连还是绕 CPU/DRAM，关键看下方「高级机内门禁」里的 ACS P2P Request Redirect（跨机显存直达才是 GPUDirect RDMA）。点「一键切换 ACS 对比」或在门禁面板关闭 ACS Redirect 后再打开，观察路径变化。', done: false },
+        { title: '第四步：抓包解剖', body: '点击玻璃管道里发光的小球（或右侧「协议栈 → 捕获该流真实数据包」按钮）抓真实包；也可切「手动组包实验台」后点击任意字节段查看字段。两种操作都能完成本步。', done: false },
+        { title: '第五步：像运维一样用命令行', body: '按键盘反引号 ` 打开仿真终端，点底部快捷命令或输入 nvidia-smi topo -m / lspci -tv 查看拓扑矩阵。', done: false },
       ],
     };
     this.pushToast('3 分钟交互导览已开始：跟随左上角引导卡片操作', 'info');
@@ -901,8 +915,9 @@ export class GameController implements IGameController {
     if (idx === 0) done = this.selection.deviceId !== null;
     else if (idx === 1) done = this.engine.getFlows().some((f) => f.status === 'active' || f.bytesDoneMb > 1);
     else if (idx === 2) {
-      if (!this.topology.policy.gdr) this.tutorialGdrOffSeen = true;
-      done = this.tutorialGdrOffSeen && this.topology.policy.gdr;
+      const acsOn = (this.topology.policy as { acsRedirect?: boolean }).acsRedirect !== false;
+      if (!this.topology.policy.gdr || !acsOn) this.tutorialGdrOffSeen = true;
+      done = this.tutorialGdrOffSeen && Boolean(this.topology.policy.gdr) && acsOn;
     } else if (idx === 3) done = (this.localFlags.inspectedHeader ?? 0) === 1;
     else if (idx === 4) done = this.terminalHistory.length > 0;
     if (done) {
@@ -1538,7 +1553,35 @@ export class GameController implements IGameController {
       this.localFlags.inspectedHeader = 1;
       this.engine.setFlag('inspectedHeader', 1);
       this.audio.sfx('pickup');
+      if (this.tutorial.active) this.updateTutorialProgress();
     }
+    this.emit();
+  };
+
+  /** Capture a real in-flight data token belonging to a flow (hero ball click / ProtocolPanel capture button). */
+  inspectFlowPacket = (flowId: string | null): boolean => {
+    const rs = this.engine.getRenderState();
+    const isDataKind = (k: string) => k === 'data' || k === 'tlp' || k === 'dma' || k === 'nvlink';
+    const activeData = rs.tokens.filter((t) => t.active && isDataKind(t.kind));
+    const targetFlow = flowId || this.soloFlowId || rs.flowVisuals[0]?.id || null;
+    const pool = targetFlow ? activeData.filter((t) => t.flowId === targetFlow) : activeData;
+    const chosenPool = pool.length > 0 ? pool : activeData;
+    if (chosenPool.length === 0) return false;
+    // Prefer tokens furthest along their hop so packet capture feels immediate
+    chosenPool.sort((a, b) => b.progress - a.progress);
+    const targetId = chosenPool[0].id;
+    if (this.selection.packetId === targetId) this.selectPacket(null); // ensure null->id transition re-opens protocol tab
+    this.selectPacket(targetId);
+    return true;
+  };
+
+  /** Mark header-inspection milestone from manual packet builder segment/field exploration. */
+  markHeaderInspected = (): void => {
+    if ((this.localFlags.inspectedHeader ?? 0) === 1) return;
+    this.localFlags.inspectedHeader = 1;
+    this.engine.setFlag('inspectedHeader', 1);
+    this.audio.sfx('pickup');
+    if (this.tutorial.active) this.updateTutorialProgress();
     this.emit();
   };
 
@@ -2010,6 +2053,7 @@ export class GameController implements IGameController {
   private onKeyDown = (e: KeyboardEvent): void => {
     const target = e.target as HTMLElement | null;
     if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)) return;
+    if (e.code === 'Escape' && performance.now() - this.lastSelectPointerDownAt < 600) return;
     if (document.querySelector('.modal-backdrop')) return;
     if (e.metaKey || e.ctrlKey) {
       if (this.fsm.state === 'playing' && e.code === 'KeyZ' && !e.shiftKey) { e.preventDefault(); this.undo(); }
@@ -2234,6 +2278,7 @@ export class GameController implements IGameController {
     if (this.disposed) return;
     this.disposed = true;
     window.removeEventListener('keydown', this.onKeyDown);
+    window.removeEventListener('pointerdown', this.onWindowPointerDownCapture, true);
     storage.set(SAVE_KEY, { missionRecords: this.missionRecords, quality: this.quality } satisfies ProgressSave);
     this.engine.stopAllTraffic();
     this.engine.dispose();

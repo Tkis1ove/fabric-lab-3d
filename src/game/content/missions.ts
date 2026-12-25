@@ -421,3 +421,9 @@ export const MISSIONS: MissionDefinition[] = [
     validation: { kind: 'collective', label: '自建骨干上的 32 卡 AllReduce 验收', messageMb: 128, algo: 'ring', durationRealSec: 6 }
   }
 ];
+
+
+/** Strip leading Chinese ordinal prefix like 「第一关：」 so UI can render 「第 N 关 · <clean title>」 without duplication. */
+export function stripMissionOrdinal(title: string): string {
+  return title.replace(/^\s*第\s*[一二三四五六七八九十百0-9]+\s*关\s*[:：]?\s*/, '').trim() || title;
+}

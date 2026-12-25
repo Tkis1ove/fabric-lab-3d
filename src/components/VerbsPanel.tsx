@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { Fragment, useState } from 'react'
 import {
   AlertTriangle,
   ArrowLeftRight,
@@ -133,12 +133,23 @@ export default function VerbsPanel() {
   const renderEndpoint = (side: 'a' | 'b') => {
     const ep: EndpointVerbsState = v[side]
     const qpIdx = QP_ORDER.indexOf(ep.state)
+    const shortNicLabel = (ep.nicLabel || '网卡').replace(/\s*[（(][^）)]*[）)]\s*$/, '').trim() || ep.nicLabel
+    const paramItems = [
+      { label: 'SQ PSN', value: String(ep.sqPsn), hint: `SQ PSN（发送队列下一序列号）：${ep.sqPsn}` },
+      { label: 'RQ PSN', value: String(ep.rqPsn), hint: `RQ PSN（接收队列期望序列号）：${ep.rqPsn}` },
+      { label: 'PD', value: ep.pdId, hint: `Protection Domain（保护域）：${ep.pdId}` },
+      { label: '路径 MTU', value: `${ep.pathMtu}B`, hint: `路径 MTU：${ep.pathMtu} 字节` },
+    ]
     return (
-      <div className={`fl-qp-card fl-qp-card--${ep.state.toLowerCase()}`} key={side}>
-        <div className="fl-qp-card__head">
+      <div className={`fl-qp-card fl-qp-card--${ep.state.toLowerCase()}`} key={side} style={{ padding: '7px 6px' }}>
+        <div className="fl-qp-card__head" style={{ flexWrap: 'nowrap', gap: 5 }}>
           <span className="fl-side-tag">{side.toUpperCase()}</span>
-          <strong title={ep.nicLabel}>{ep.nicLabel}</strong>
-          <span className={`fl-badge ${stateBadgeClass(ep.state)}`}>{ep.state}</span>
+          <strong
+            title={`${side.toUpperCase()} · ${ep.nicLabel}`}
+            style={{ whiteSpace: 'normal', overflow: 'visible', textOverflow: 'clip', wordBreak: 'break-word', lineHeight: 1.25, fontSize: 10.5 }}
+          >
+            {shortNicLabel}
+          </strong>
         </div>
         <div className="fl-qp-meta">
           <span>QP 类型 <b>{ep.qpType}</b></span>
@@ -146,26 +157,38 @@ export default function VerbsPanel() {
           <span>→ {`0x${ep.destQpn.toString(16)}`}</span>
         </div>
 
-        <div className="fl-qp-sm">
-          {QP_ORDER.map((s, i) => (
-            <div key={s} className="fl-qp-sm-step-wrap">
-              <div className={`fl-qp-sm-node ${ep.state === s ? 'is-current' : qpIdx > i && ep.state !== 'ERR' ? 'is-past' : ''} ${ep.state === 'ERR' ? 'is-dimmed' : ''}`}>{s}</div>
-              {i < QP_ORDER.length - 1 && <span className="fl-qp-sm-arrow">→</span>}
-            </div>
-          ))}
-          {ep.state === 'ERR' && <span className="fl-qp-err-node">↳ ERR</span>}
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4, marginTop: 7, fontSize: 10, color: 'var(--fl-muted)' }}>
+          <span style={{ whiteSpace: 'nowrap' }}>QP 状态（只读）</span>
+          <span className={`fl-badge ${stateBadgeClass(ep.state)}`} style={{ fontSize: 9, padding: '0 5px', lineHeight: '16px' }}>{ep.state}</span>
         </div>
-        <div className="fl-qp-state-btns">
+        <div className="fl-qp-sm" style={{ flexWrap: 'nowrap', justifyContent: 'space-between', gap: 1, margin: '4px 0 5px', width: '100%' }} aria-label={`QP 当前状态 ${ep.state}`}>
+          {QP_ORDER.map((s, i) => (
+            <Fragment key={s}>
+              <div
+                className={`fl-qp-sm-node ${ep.state === s ? 'is-current' : qpIdx > i && ep.state !== 'ERR' ? 'is-past' : ''} ${ep.state === 'ERR' ? 'is-dimmed' : ''}`}
+                style={{ padding: '2px 2px', minWidth: 0, flexShrink: 0, fontSize: 9.5, letterSpacing: '-0.3px', cursor: 'default' }}
+                aria-current={ep.state === s ? 'step' : undefined}
+              >{s}</div>
+              {i < QP_ORDER.length - 1 && <span className="fl-qp-sm-arrow" style={{ flexShrink: 0, fontSize: 8 }}>→</span>}
+            </Fragment>
+          ))}
+        </div>
+        {ep.state === 'ERR' && (
+          <div style={{ fontSize: 9.5, color: 'var(--fl-red)', marginBottom: 4 }}>↳ 当前处于 ERR：请先点下方 RESET 复位，再依次迁移 INIT → RTR → RTS</div>
+        )}
+        <div style={{ fontSize: 9, color: 'var(--fl-dim)', marginBottom: 3 }}>手动迁移（教学直迁）</div>
+        <div className="fl-qp-state-btns" style={{ gap: 2 }}>
           {QP_ORDER.map((s) => (
             <button
               key={s}
               type="button"
               className={`fl-btn fl-btn--tiny ${ep.state === s ? 'fl-btn--secondary is-active' : 'fl-btn--ghost'}`}
+              style={{ padding: '2px 0', fontSize: 9, letterSpacing: '-0.3px', minWidth: 0 }}
               onClick={() => {
                 controller.verbsModifyQp(side, s)
                 setStatusMsg({ tone: 'info', text: `已对 ${side.toUpperCase()} 请求 QP 状态迁移 → ${s}（结果见事件与状态徽章）` })
               }}
-              title={s === 'RESET' ? '复位 QP 到 RESET；ERR 状态需先 RESET 才能重新 INIT' : `执行 ibv_modify_qp 目标状态 ${s}`}
+              title={`手动迁移 QP 状态到 ${s}（教学直迁，常规流程建议用上方引导或状态机规则）`}
             >{s}</button>
           ))}
           {ep.state === 'ERR' && (
@@ -176,13 +199,23 @@ export default function VerbsPanel() {
           )}
         </div>
 
-        <div className="fl-qp-nums">
-          <div><span>SQ PSN</span><b>{ep.sqPsn}</b></div>
-          <div><span>RQ PSN</span><b>{ep.rqPsn}</b></div>
-          <div><span>PD</span><b>{ep.pdId}</b></div>
-          <div><span>路径 MTU</span><b>{ep.pathMtu}B</b></div>
+        <div className="fl-qp-nums" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '4px 8px', marginTop: 6, fontSize: 10.5 }}>
+          {paramItems.map((item) => (
+            <div
+              key={item.label}
+              title={item.hint}
+              style={{ display: 'flex', flexDirection: 'column', gap: 1, padding: '3px 5px', borderRadius: 4, background: 'rgba(4,10,20,.55)', minWidth: 0 }}
+            >
+              <span style={{ fontSize: 9.5, color: 'var(--fl-muted)' }}>{item.label}</span>
+              <b style={{ fontFamily: 'var(--fl-mono)', fontWeight: 600, fontSize: 10.5, color: '#e4f1ff', overflow: 'visible', textOverflow: 'clip', whiteSpace: 'normal', wordBreak: 'break-all' }}>{item.value}</b>
+            </div>
+          ))}
         </div>
-        <div className="fl-qp-peer-line" title={`peerGid=${ep.peerGid} peerIp=${ep.peerIp} peerLid=${ep.peerLid}`}>
+        <div
+          className="fl-qp-peer-line"
+          title={`peerGid=${ep.peerGid} peerIp=${ep.peerIp} peerLid=${ep.peerLid}`}
+          style={{ whiteSpace: 'normal', overflow: 'visible', textOverflow: 'clip', wordBreak: 'break-all' }}
+        >
           {ep.peerIp || ep.peerGid || (ep.peerLid ? `LID ${ep.peerLid}` : '对端地址未交换')}
         </div>
 
@@ -271,6 +304,25 @@ export default function VerbsPanel() {
     controller.verbsUpdateConfig({ [key]: value })
   }
 
+  const ibNicDevices = policy.fabric === 'ib'
+    ? snapshot.topology.devices.filter((d) => d.kind === 'nic' && snapshot.topology.links.some((l) => (l.a === d.id || l.b === d.id) && l.medium === 'ib'))
+    : []
+  const allIbNicLidsAssigned = ibNicDevices.length > 0 && ibNicDevices.every((d) => d.lid > 0 && d.lid !== 0xffff)
+  const selectedIbMetric = snapshot.deviceDetail && (
+    snapshot.deviceDetail.device.kind === 'ibLeaf' || snapshot.deviceDetail.device.kind === 'ibSpine' || snapshot.deviceDetail.device.kind === 'nic'
+  ) ? snapshot.deviceDetail.metric : null
+  const smConfirmedReady = Boolean(snapshot.flags.smSweepDone) || Boolean(selectedIbMetric && selectedIbMetric.smReady !== false && selectedIbMetric.lftReady)
+  const bothRts = v.a.state === 'RTS' && v.b.state === 'RTS'
+  const guideHint = policy.fabric !== 'ib'
+    ? '当前为以太网/RoCE 制式，无需运行 SM：依次点 ② 交换名片 → ③ 两端到 RTS → ④ 投递 Recv 即可。'
+    : !allIbNicLidsAssigned
+      ? 'IB 第一次点火顺序：先点 ① 启动 SM 分配 LID（等约 3 秒出现 SUBNET UP）→ ② 交换名片 → ③ 两端到 RTS → ④ 投递 Recv。'
+      : bothRts && v.b.recvWqes > 0
+        ? '子网与 QP 已就绪（两端 RTS、B 已有 Recv WQE），可直接在下方选择 Write+Imm 发起压测。'
+        : smConfirmedReady
+          ? '子网已就绪（LID 已分配），可直接交换名片（②），再推进两端到 RTS（③）并投递 Recv（④）。'
+          : '请确认 SM 扫描已完成（出现 SUBNET UP、LFT 已下发），再执行 ② 交换名片 → ③ 两端到 RTS → ④ 投递 Recv。'
+
   return (
     <div className="fl-stack">
       <section className="fl-card fl-verbs-top">
@@ -306,10 +358,11 @@ export default function VerbsPanel() {
           </div>
         </div>
 
-        <div className="fl-guide-box">
-          <div className="fl-guide-title"><Sparkles size={12} /> 分步建连引导（可单点，也可手动在下面故意走错）</div>
+        <div className="fl-guide-box" style={{ borderColor: 'rgba(56,242,208,.42)', background: 'rgba(56,242,208,.08)', boxShadow: 'inset 0 0 0 1px rgba(56,242,208,.06)' }}>
+          <div className="fl-guide-title" style={{ fontWeight: 700, fontSize: 11 }}><Sparkles size={12} /> 分步建连引导（新手推荐按 ①→④ 顺序点击）</div>
+          <p style={{ margin: '0 0 7px', fontSize: 10, lineHeight: 1.5, color: '#b8d8d4' }}>{guideHint}</p>
           <div className="fl-guide-grid">
-            <button type="button" className="fl-guide-step" onClick={() => {
+            <button type="button" className="fl-guide-step" style={{ minHeight: 32 }} onClick={() => {
               if (policy.fabric === 'ib') {
                 controller.runSmSweep()
                 setStatusMsg({ tone: 'info', text: '已启动 Subnet Manager（约 3s 扫描），完成后 LID 与 LFT 就绪，再执行第 ② 步。' })
@@ -317,9 +370,9 @@ export default function VerbsPanel() {
                 setStatusMsg({ tone: 'success', text: '当前为 RoCE/以太网制式，无需 Subnet Manager，可直接执行第 ② 步带外交换。' })
               }
             }}>
-              <b>①</b><span>启动 SM{policy.fabric === 'ib' ? ' (IB)' : ' (非IB跳过)'}</span>
+              <b>①</b><span style={{ whiteSpace: 'normal', overflow: 'visible', textOverflow: 'clip', lineHeight: 1.25 }}>启动 SM{policy.fabric === 'ib' ? ' (IB)' : ' (非IB跳过)'}</span>
             </button>
-            <button type="button" className="fl-guide-step" onClick={() => {
+            <button type="button" className="fl-guide-step" style={{ minHeight: 32 }} onClick={() => {
               const wasDone = controller.getUiSnapshot().verbs.oobExchanged
               controller.verbsOobExchange(cmMode)
               const ok = controller.getUiSnapshot().verbs.oobExchanged
@@ -327,16 +380,16 @@ export default function VerbsPanel() {
                 ? { tone: 'success', text: `已完成${cmMode === 'oob' ? '带外 Socket 名片交换' : ' RDMA-CM 连接管理握手'}：LID/GID/QPN/PSN/rkey 已写入两端上下文。` }
                 : { tone: 'warn', text: `名片交换未完成（检查端口 IP/LID 可达性或链路状态，详情见底部事件流）。` })
             }}>
-              <b>②</b><span>交换名片 ({cmMode.toUpperCase()})</span>
+              <b>②</b><span style={{ whiteSpace: 'normal', overflow: 'visible', textOverflow: 'clip', lineHeight: 1.25 }}>交换名片 ({cmMode.toUpperCase()})</span>
             </button>
-            <button type="button" className="fl-guide-step" onClick={() => {
+            <button type="button" className="fl-guide-step" style={{ minHeight: 32 }} onClick={() => {
               advanceSide('a')
               advanceSide('b')
               setStatusMsg({ tone: 'info', text: '已按当前状态依次请求两端 INIT → RTR → RTS（引擎会校验前置条件，若失败请看错误提示）。' })
             }}>
-              <b>③</b><span>两端到 RTS</span>
+              <b>③</b><span style={{ whiteSpace: 'normal', overflow: 'visible', textOverflow: 'clip', lineHeight: 1.25 }}>两端到 RTS</span>
             </button>
-            <button type="button" className="fl-guide-step" onClick={() => {
+            <button type="button" className="fl-guide-step" style={{ minHeight: 32 }} onClick={() => {
               const before = controller.getUiSnapshot().verbs.b.recvWqes
               controller.verbsPostRecv('b', 8)
               const after = controller.getUiSnapshot().verbs.b.recvWqes
@@ -344,7 +397,7 @@ export default function VerbsPanel() {
                 ? { tone: 'success', text: `已向 B 端 RQ 实际投递 8 个 Recv WQE（当前 ${after}），现在可以测试 Send / Write+Imm。` }
                 : { tone: 'warn', text: `B 端投递未成功：请确认 B 已处于 INIT/RTR/RTS（不在 RESET 或 ERR）。` })
             }}>
-              <b>④</b><span>投递 B 的 Recv</span>
+              <b>④</b><span style={{ whiteSpace: 'normal', overflow: 'visible', textOverflow: 'clip', lineHeight: 1.25 }}>投递 B 的 Recv</span>
             </button>
           </div>
           <div className="fl-cm-mode-line">

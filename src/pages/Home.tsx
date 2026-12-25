@@ -85,13 +85,19 @@ export default function Home() {
     }
   }, [])
 
-  // Default left tab follows mode/mission transitions only — never override user's manual tab clicks on 5Hz snapshots.
+  // Default left/right tab follows mode/mission transitions only — never override user's manual tab clicks on 5Hz snapshots.
   useEffect(() => {
     if (!snapshot) return
     const key = `${snapshot.mode}:${snapshot.mission.missionId}`
     if (prevMissionKeyRef.current !== key) {
       prevMissionKeyRef.current = key
       setLeftTab(snapshot.mode === 'mission' ? 'mission' : 'traffic')
+      if (snapshot.mode === 'mission') {
+        setRightTab(snapshot.mission.missionId === 'm3-verbs-ignite' ? 'verbs' : 'inspect')
+        if (!isNarrowViewport()) setRightOpen(true)
+      } else {
+        setRightTab('inspect')
+      }
     }
   }, [snapshot])
 
@@ -272,15 +278,18 @@ export default function Home() {
             ) : (
               <>
                 <TopBar />
-                {snapshot.phase === 'playing' && (
-                  <>
-                    <LeftPanel />
-                    <RightPanel />
-                    <BottomDock />
-                    <TerminalDrawer />
-                    <TutorialOverlay />
-                  </>
-                )}
+                {/* Keep panels mounted & laid out across Esc pause / result overlays (visibility, not display:none, so browser never clamps scrollTop) */}
+                <div
+                  style={{ display: 'contents', visibility: snapshot.phase === 'playing' ? 'visible' : 'hidden' }}
+                  aria-hidden={snapshot.phase !== 'playing'}
+                  {...(snapshot.phase !== 'playing' ? { inert: true } : {})}
+                >
+                  <LeftPanel />
+                  <RightPanel />
+                  <BottomDock />
+                  <TerminalDrawer />
+                  <TutorialOverlay />
+                </div>
               </>
             )}
 

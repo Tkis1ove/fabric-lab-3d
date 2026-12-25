@@ -17,7 +17,7 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react'
-import { MISSIONS } from '@/game/content/missions'
+import { MISSIONS, stripMissionOrdinal } from '@/game/content/missions'
 import type { MissionDefinition } from '@/game/model'
 import { QUICK_SCENE_CARDS, RED_LINE_FACTS } from './presetData'
 import { toggleFullscreen } from './format'
@@ -97,7 +97,7 @@ export default function TitleScreen() {
             title="进入第一个未完成的任务；全部完成则从第 1 关继续"
           >
             <Play size={18} fill="currentColor" />
-            <span>开始任务生涯<small>{nextMission ? `下一站：第 ${nextMission.index} 关 · ${nextMission.title}` : '8 关完整实验生涯'}</small></span>
+            <span>开始任务生涯<small>{nextMission ? `下一站：第 ${nextMission.index} 关 · ${stripMissionOrdinal(nextMission.title)}` : '8 关完整实验生涯'}</small></span>
             <ArrowRight size={18} className="fl-hero-arrow" />
           </button>
           <div className="fl-key-hint"><kbd>Space</kbd> 快速进入未完成任务</div>

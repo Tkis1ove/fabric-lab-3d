@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   Activity,
   ArrowLeftRight,
@@ -22,7 +22,7 @@ import {
   Unplug,
   Wrench,
 } from 'lucide-react'
-import { DEVICE_KIND_LABELS, DEVICE_KIND_SHORT, LAYER_LABELS, MEDIUM_COLORS, MEDIUM_LABELS, formatGbps, formatLid, formatNum, safePct } from './format'
+import { DEVICE_KIND_LABELS, DEVICE_KIND_SHORT, LAYER_LABELS, MEDIUM_COLORS, MEDIUM_LABELS, formatGbps, formatNum, safePct } from './format'
 import { HARDWARE_SECTION_ID_BY_KIND } from '@/game/content/hardwareIds'
 import { explodeLayerKeysForDevice, getExplodedPartSpec, variantKeyForDeviceModel } from '@/game/content/explodedParts'
 import type { Device } from '@/game/model'
@@ -33,10 +33,19 @@ import SoloFlowPathCard from './SoloFlowPathCard'
 export default function RightInspector() {
   const { snapshot } = useUi()
   return (
-    <>
+    <div style={{ paddingBottom: 76 }}>
       {snapshot.soloFlowId && snapshot.soloFlowPath && <SoloFlowPathCard />}
       <RightInspectorBody />
-    </>
+    </div>
+  )
+}
+
+function IdentityRow({ label, value, title }: { label: string; value: ReactNode; title?: string }) {
+  return (
+    <div style={{ gridTemplateColumns: '96px minmax(0, 1fr)', gap: '4px 8px' }} title={title ?? (typeof value === 'string' ? value : undefined)}>
+      <span>{label}</span>
+      <code>{value}</code>
+    </div>
   )
 }
 
@@ -105,13 +114,43 @@ function DeviceInspector() {
 
   const devQps = snapshot.qps.filter((q) => q.deviceId === device.id).slice(0, 8)
   const isIbSwitch = device.kind === 'ibLeaf' || device.kind === 'ibSpine'
+  const isEthSwitch = device.kind === 'ethLeaf' || device.kind === 'ethSpine'
+  const isNvSwitch = device.kind === 'nvSwitch'
+  const isLocalBusDevice = device.kind === 'gpu' || device.kind === 'cpu' || device.kind === 'pcieSwitch' || device.kind === 'storage' || isNvSwitch
+  const nicNetLink = device.kind === 'nic'
+    ? snapshot.topology.links.find((l) => (l.a === device.id || l.b === device.id) && (l.medium === 'ib' || l.medium === 'eth'))
+    : undefined
+  const isIbNic = device.kind === 'nic' && (nicNetLink
+    ? nicNetLink.medium === 'ib'
+    : fabric === 'ib')
+  const hasValidLid = device.lid > 0 && device.lid !== 0xffff
+  const ibLidText = (pendingText: string) => hasValidLid ? `0x${device.lid.toString(16).toUpperCase()} (${device.lid})` : pendingText
+  const showPortLftRow = isIbSwitch || isIbNic
+  const ibInitPending = isIbNic && (!hasValidLid || metric.smReady === false)
+
+  const identityTitle = isLocalBusDevice
+    ? '身份与 PCIe / 总线参数'
+    : device.kind === 'nic'
+      ? (isIbNic ? '端口地址身份（IB HCA）' : '端口地址身份（以太网 NIC）')
+      : (isIbSwitch || isEthSwitch ? '交换机身份与端口' : '设备身份与参数')
+  const identitySubtitle = isLocalBusDevice
+    ? (isNvSwitch ? 'BDF · NVLink 域 · NUMA' : 'BDF · PCIe · NUMA')
+    : device.kind === 'nic'
+      ? (isIbNic ? 'LID · GID · GUID · MAC · BDF' : 'IP · MAC · BDF')
+      : isIbSwitch
+        ? 'LID · GUID · 端口数 · LFT'
+        : isEthSwitch
+          ? 'IP · MAC · 端口数'
+          : 'BDF · MAC · IP'
 
   return (
     <div className="fl-stack">
       <section className="fl-card">
         <div className="fl-inspector-top">
           <span className="fl-badge fl-badge--cyan">{DEVICE_KIND_LABELS[device.kind]}</span>
-          <span className={`fl-badge ${device.enabled && !metric.hasError ? 'fl-badge--green' : 'fl-badge--red'}`}>{!device.enabled ? '设备 DOWN' : metric.hasError ? '异常' : 'UP'}</span>
+          <span className={`fl-badge ${!device.enabled || metric.hasError ? 'fl-badge--red' : ibInitPending ? 'fl-badge--amber' : 'fl-badge--green'}`}>
+            {!device.enabled ? '设备 DOWN' : metric.hasError ? '异常' : ibInitPending ? 'Init · 待 SM' : 'UP'}
+          </span>
         </div>
         <h3 className="fl-inspector-title">{device.label}</h3>
         <div className="fl-role-text">{detail.roleText}</div>
@@ -130,9 +169,14 @@ function DeviceInspector() {
         </div>
         <Meter ratio={metric.utilization} tone={metric.utilization > 0.95 ? 'red' : metric.utilization > 0.8 ? 'amber' : 'cyan'} />
         <div className="fl-kv-list fl-mt-sm">
-          <div><span>SM 占用 / HBM 利用率</span><strong>{formatNum(metric.smBusyPct, 0)}% / {formatNum(metric.hbmUtilPct, 0)}%</strong></div>
+          {device.kind === 'gpu' && <div><span>SM 占用 / HBM 利用率</span><strong>{formatNum(metric.smBusyPct, 0)}% / {formatNum(metric.hbmUtilPct, 0)}%</strong></div>}
           <div><span>活跃流数</span><strong>{metric.activeFlows}</strong></div>
-          <div><span>端口 LFT / 转发表</span><strong>{metric.lftReady ? '已就绪' : '未下发'}</strong></div>
+          {showPortLftRow && (
+            <div>
+              <span>端口 LFT / 转发表</span>
+              <strong>{isIbNic && !hasValidLid ? '待 SM 分配 LID' : metric.lftReady ? '已就绪' : '未下发'}</strong>
+            </div>
+          )}
         </div>
         {detail.pcieTopoRow && <pre className="fl-code-mini" title="nvidia-smi topo -m 对应行">{detail.pcieTopoRow}</pre>}
         <button
@@ -147,25 +191,77 @@ function DeviceInspector() {
 
       <ExplodeCard device={device} />
 
-      <FoldCard title="地址身份与硬件能力" subtitle="GUID · LID · GID · IP · MAC · BDF" defaultOpen>
+      <FoldCard title={identityTitle} subtitle={identitySubtitle} defaultOpen>
         <div className="fl-identity-grid">
-          <div><span>GUID</span><code>{device.guid || '—'}</code></div>
-          <div><span>LID</span><code>{formatLid(device.lid, fabric)}</code></div>
-          <div><span>GID</span><code title={device.gid}>{device.gid || '—'}</code></div>
-          <div><span>IP</span><code>{device.ip || '—'}</code></div>
-          <div><span>MAC</span><code>{device.mac || '—'}</code></div>
-          <div><span>BDF</span><code>{device.bdf || '—'}</code></div>
-          <div><span>端口数</span><code>{device.portCount} · 成本 {device.cost}</code></div>
+          {isLocalBusDevice ? (
+            isNvSwitch ? (
+              <>
+                <IdentityRow label="BDF (PCIe 地址)" value={device.bdf || '—'} />
+                <IdentityRow label="NVLink 域" value={`NVLink 域交换${device.nvlinkGen > 0 ? ` · Gen${device.nvlinkGen}` : ''}`} />
+                <IdentityRow label="NUMA 节点" value={`NUMA ${device.numa}`} />
+              </>
+            ) : (
+              <>
+                <IdentityRow label="BDF (PCIe 地址)" value={device.bdf || (device.kind === 'cpu' ? `NUMA ${device.numa} 域` : '—')} />
+                <IdentityRow label="PCIe 接口" value={`PCIe Gen${device.pcieGen} ×${device.pcieLanes}`} />
+                {device.kind === 'cpu' ? (
+                  <IdentityRow label="Socket / NUMA" value={`CPU 插槽 · NUMA ${device.numa}`} />
+                ) : (
+                  <IdentityRow label="NUMA 节点" value={`NUMA ${device.numa}`} />
+                )}
+                {device.kind === 'gpu' && device.memoryGb > 0 && <IdentityRow label="HBM 显存" value={`${device.memoryGb} GB`} />}
+              </>
+            )
+          ) : device.kind === 'nic' && isIbNic ? (
+            <>
+              <IdentityRow label="介质" value="HCA · InfiniBand" />
+              <IdentityRow label="GUID" value={device.guid || '—'} />
+              <IdentityRow label="LID" value={ibLidText('未分配（待 SM）')} />
+              <IdentityRow label="GID" value={device.gid || '待 LID 分配后生成'} title={device.gid || 'SM 分配 LID 后可生成对应的子网 GID'} />
+              {device.ip && <IdentityRow label="IP" value={device.ip} />}
+              <IdentityRow label="MAC" value={device.mac || '—'} />
+              <IdentityRow label="BDF" value={device.bdf || '—'} />
+            </>
+          ) : device.kind === 'nic' ? (
+            <>
+              <IdentityRow label="介质" value={fabric === 'uet' ? 'NIC · 以太网' : 'NIC · RoCE 以太网'} />
+              <IdentityRow label="IP" value={device.ip || '未配置'} />
+              <IdentityRow label="MAC" value={device.mac || '—'} />
+              <IdentityRow label="BDF" value={device.bdf || '—'} />
+            </>
+          ) : isIbSwitch ? (
+            <>
+              <IdentityRow label="介质" value="InfiniBand" />
+              <IdentityRow label="LID" value={ibLidText('未分配（运行 SM 后分配）')} />
+              <IdentityRow label="GUID" value={device.guid || '—'} />
+              <IdentityRow label="端口数" value={String(device.portCount)} />
+              <IdentityRow label="LFT 状态" value={metric.lftReady ? '已就绪' : '未下发（运行 SM）'} />
+            </>
+          ) : isEthSwitch ? (
+            <>
+              <IdentityRow label="介质" value="以太网 / RoCE" />
+              <IdentityRow label="IP" value={device.ip || '—'} />
+              <IdentityRow label="MAC" value={device.mac || '—'} />
+              <IdentityRow label="端口数" value={String(device.portCount)} />
+            </>
+          ) : (
+            <>
+              {device.ip && <IdentityRow label="IP" value={device.ip} />}
+              {device.mac && <IdentityRow label="MAC" value={device.mac} />}
+              {device.bdf && <IdentityRow label="BDF" value={device.bdf} />}
+              {device.portCount > 0 && <IdentityRow label="端口数" value={String(device.portCount)} />}
+            </>
+          )}
         </div>
         <div className="fl-tag-row">
           {device.sharpCapable && <span className="fl-tag fl-tag--violet">SHARP</span>}
           {device.nicRole === 'supernic' && <span className="fl-tag fl-tag--cyan">SuperNIC</span>}
           {device.nicRole === 'dpu' && <span className="fl-tag fl-tag--blue">DPU</span>}
-          {device.nicRole === 'hca' && <span className="fl-tag">HCA</span>}
+          {device.kind === 'nic' && device.nicRole === 'hca' && <span className="fl-tag">{isIbNic ? 'HCA' : 'NIC'}</span>}
           {device.atsCapable && <span className="fl-tag fl-tag--green">ATS</span>}
           {device.nvlinkGen > 0 && <span className="fl-tag fl-tag--green">NVLink Gen{device.nvlinkGen}</span>}
           <span className="fl-tag">PCIe Gen{device.pcieGen} x{device.pcieLanes}</span>
-          {device.memoryGb > 0 && <span className="fl-tag">{device.memoryGb} GB HBM/DRAM</span>}
+          {device.memoryGb > 0 && <span className="fl-tag">{device.memoryGb} GB {device.kind === 'cpu' ? 'DRAM' : 'HBM/DRAM'}</span>}
         </div>
       </FoldCard>
 
@@ -197,7 +293,7 @@ function DeviceInspector() {
       </FoldCard>
 
       {(detail.switchRows.length > 0 || isIbSwitch || device.kind === 'ethLeaf' || device.kind === 'ethSpine') && (
-        <FoldCard title="转发表 / 路由表" subtitle="LFT (IB) · ECMP 下一跳" defaultOpen={detail.switchRows.length > 0}>
+        <FoldCard title="转发表 / 路由表" subtitle={isIbSwitch ? 'LFT (IB) · 线性转发表' : 'ECMP 下一跳 · 路由表'} defaultOpen={detail.switchRows.length > 0}>
           {detail.switchRows.length === 0 ? (
             <div className="fl-stack-sm">
               <div className="fl-empty-inline">当前尚无转发表项。{fabric === 'ib' || isIbSwitch ? 'IB 交换机需要先运行 Subnet Manager 扫描下发 LID/LFT。' : '确认交换机已连接到端点或上联。'}</div>
@@ -330,13 +426,24 @@ function inlineRich(text: string): ReactNode[] {
 }
 
 function ExplodeCard({ device }: { device: Device }) {
-  const { controller, snapshot, openHandbook } = useUi()
+  const { controller, snapshot, openHandbook, setRightTab, setRightOpen } = useUi()
   const keys = explodeLayerKeysForDevice(device, snapshot.topology)
   const variantKey = variantKeyForDeviceModel(device, snapshot.topology)
   const isThisExploded = snapshot.explode.open && snapshot.explode.deviceId === device.id
   const selectedKey = isThisExploded ? snapshot.explode.partKey : null
   const selectedSpec = selectedKey ? getExplodedPartSpec(variantKey, selectedKey) : null
   const topDownKeys = [...keys].reverse()
+  const inlineDetailRef = useRef<HTMLDivElement | null>(null)
+
+  useEffect(() => {
+    if (!selectedKey) return
+    setRightTab('inspect')
+    setRightOpen(true)
+    const timer = window.setTimeout(() => {
+      inlineDetailRef.current?.scrollIntoView({ behavior: 'auto', block: 'nearest' })
+    }, 20)
+    return () => window.clearTimeout(timer)
+  }, [selectedKey, isThisExploded, setRightTab, setRightOpen])
 
   return (
     <section className="fl-card fl-explode-toggle-card" data-testid="explode-card">
@@ -376,50 +483,77 @@ function ExplodeCard({ device }: { device: Device }) {
           </div>
 
           {selectedSpec ? (
-            <div className="fl-part-detail" data-testid="part-detail">
-              <div className="fl-part-detail__kicker">
-                <span>{selectedSpec.en}</span>
-                <button type="button" className="fl-btn fl-btn--tiny fl-btn--ghost" onClick={() => controller.selectExplodePart(null)}>取消单选</button>
-              </div>
-              <div className="fl-part-detail__title" style={{ borderLeft: `3px solid ${selectedSpec.accent}`, paddingLeft: 8 }}>{selectedSpec.name}</div>
-              <div className="fl-part-detail__sum">{inlineRich(selectedSpec.summary)}</div>
-              <div className="fl-part-detail__body">{inlineRich(selectedSpec.detail)}</div>
-              <div className="fl-part-detail__tip"><strong>动手实验提示：</strong>{inlineRich(selectedSpec.tip)}</div>
-              <button
-                type="button"
-                className="fl-btn fl-btn--secondary fl-btn--block"
-                onClick={() => openHandbook(selectedSpec.sectionId, selectedSpec.keyword)}
-              >
-                <BookOpen size={12} /> 百科定位「{selectedSpec.keyword}」详解段落
-              </button>
+            <div className="fl-explode-hint" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+              <span>当前选中「{selectedSpec.name.split(/[（(]/)[0]}」，说明已展开在下方对应列表项下。</span>
+              <button type="button" className="fl-btn fl-btn--tiny fl-btn--ghost" onClick={() => controller.selectExplodePart(null)}>取消单选</button>
             </div>
           ) : (
-            <p className="fl-explode-hint">点击下方任意部件层（或直接点 3D 中浮起的零件）查看内部构造与协议角色。</p>
+            <p className="fl-explode-hint">点击下方任意部件层（或直接点 3D 中浮起的零件），详细解释会就地展开在该项正下方。</p>
           )}
 
-          <div className="fl-mini-label" style={{ marginTop: 8 }}>分层部件列表（从上到下 · 点击切换单层高亮）</div>
-          <div className="fl-part-list" role="listbox" aria-label="爆炸拆解部件列表">
+          <div className="fl-mini-label" style={{ marginTop: 8 }}>分层部件列表（从上到下 · 点击切换单层高亮与就地详情）</div>
+          <div className="fl-part-list" role="listbox" aria-label="爆炸拆解部件列表" style={{ maxHeight: 'none', overflowY: 'visible' }}>
             {topDownKeys.map((k, idx) => {
               const levelNum = keys.length - idx
               const spec = getExplodedPartSpec(variantKey, k)
               const active = selectedKey === k
               return (
-                <button
-                  key={k}
-                  type="button"
-                  className={`fl-part-row ${active ? 'is-active' : ''}`}
-                  onClick={() => controller.selectExplodePart(active ? null : k)}
-                  aria-pressed={active}
-                  title={`查看部件：${spec.name}`}
-                >
-                  <span className="fl-part-row__idx">L{levelNum}</span>
-                  <span className="fl-part-row__dot" style={{ background: spec.accent }} />
-                  <span className="fl-part-row__main">
-                    <strong>{spec.name}</strong>
-                    <small>{inlineRich(spec.summary)}</small>
-                  </span>
-                  <ChevronRight size={12} />
-                </button>
+                <div key={k} style={{ display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0 }}>
+                  <button
+                    type="button"
+                    className={`fl-part-row ${active ? 'is-active' : ''}`}
+                    onClick={() => {
+                      setRightTab('inspect')
+                      setRightOpen(true)
+                      controller.selectExplodePart(active ? null : k)
+                    }}
+                    aria-pressed={active}
+                    title={`查看部件：${spec.name}`}
+                    style={active ? { borderColor: spec.accent, boxShadow: `0 0 0 1px ${spec.accent}44`, background: 'rgba(56,242,208,.14)' } : undefined}
+                  >
+                    <span className="fl-part-row__idx">L{levelNum}</span>
+                    <span className="fl-part-row__dot" style={{ background: spec.accent }} />
+                    <span className="fl-part-row__main">
+                      <strong>{spec.name}</strong>
+                      <small>{inlineRich(spec.summary)}</small>
+                    </span>
+                    <ChevronRight size={12} style={{ flexShrink: 0, transform: active ? 'rotate(90deg)' : undefined, transition: 'transform .14s' }} />
+                  </button>
+                  {active && (
+                    <div
+                      ref={inlineDetailRef}
+                      className="fl-part-detail"
+                      data-testid="part-detail"
+                      style={{
+                        marginTop: 0,
+                        marginBottom: 2,
+                        padding: 8,
+                        borderRadius: 6,
+                        fontSize: 11.5,
+                        border: `1px solid ${spec.accent}66`,
+                        background: 'rgba(9, 20, 35, 0.96)',
+                      }}
+                    >
+                      <div className="fl-part-detail__kicker" style={{ marginBottom: 3 }}>
+                        <span>{spec.en}</span>
+                        <span style={{ color: spec.accent, fontFamily: 'var(--fl-mono)' }}>L{levelNum}</span>
+                      </div>
+                      <div className="fl-part-detail__title" style={{ fontSize: 12.5, marginBottom: 5, borderLeft: `3px solid ${spec.accent}`, paddingLeft: 7 }}>{spec.name}</div>
+                      <div className="fl-part-detail__sum" style={{ fontSize: 11.5, lineHeight: 1.55, marginBottom: 5 }}>{inlineRich(spec.summary)}</div>
+                      <div className="fl-part-detail__body" style={{ fontSize: 11.5, lineHeight: 1.65, marginBottom: 6 }}>{inlineRich(spec.detail)}</div>
+                      <div className="fl-part-detail__tip" style={{ fontSize: 11, lineHeight: 1.55, marginBottom: 8, padding: '5px 7px' }}>
+                        <strong>动手实验提示：</strong>{inlineRich(spec.tip)}
+                      </div>
+                      <button
+                        type="button"
+                        className="fl-btn fl-btn--secondary fl-btn--block"
+                        onClick={() => openHandbook(spec.sectionId, spec.keyword)}
+                      >
+                        <BookOpen size={12} /> 百科查看原理 / 定位「{spec.keyword}」
+                      </button>
+                    </div>
+                  )}
+                </div>
               )
             })}
           </div>

@@ -19,7 +19,7 @@ export default function RightPanel() {
   useEffect(() => {
     const prev = prevPacketRef.current
     const cur = snapshot.selection.packetId
-    if (prev === null && cur !== null) {
+    if (cur !== null && prev !== cur) {
       openRight('protocol')
     }
     prevPacketRef.current = cur

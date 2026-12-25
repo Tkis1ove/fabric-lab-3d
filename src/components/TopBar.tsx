@@ -20,7 +20,7 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react'
-import { MISSIONS } from '@/game/content/missions'
+import { MISSIONS, stripMissionOrdinal } from '@/game/content/missions'
 import type { HeatmapMode, LayerVisibility, MissionDefinition, Quality } from '@/game/model'
 import { formatSimTime, toggleFullscreen } from './format'
 import { useUi } from './uiContext'
@@ -47,10 +47,12 @@ const HEATMAP_ITEMS: { value: HeatmapMode; label: string }[] = [
 ]
 
 export default function TopBar() {
-  const { controller, snapshot, setPresetOpen, openHandbook, terminalOpen, setTerminalOpen, openLeft, setShortcutsOpen, pushNotice } = useUi()
+  const { controller, snapshot, setPresetOpen, openHandbook, terminalOpen, setTerminalOpen, openLeft, leftOpen, leftTab, setShortcutsOpen } = useUi()
   const [layerOpen, setLayerOpen] = useState(false)
+  const [tutorialConfirmOpen, setTutorialConfirmOpen] = useState(false)
   const [fullscreen, setFullscreen] = useState(Boolean(document.fullscreenElement))
   const layerRef = useRef<HTMLDivElement>(null)
+  const tutorialRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
     const onFs = () => setFullscreen(Boolean(document.fullscreenElement))
@@ -67,7 +69,32 @@ export default function TopBar() {
     return () => window.removeEventListener('pointerdown', onDown)
   }, [layerOpen])
 
+  useEffect(() => {
+    if (!tutorialConfirmOpen) return
+    const onDown = (e: PointerEvent) => {
+      if (tutorialRef.current && !tutorialRef.current.contains(e.target as Node)) setTutorialConfirmOpen(false)
+    }
+    window.addEventListener('pointerdown', onDown)
+    return () => window.removeEventListener('pointerdown', onDown)
+  }, [tutorialConfirmOpen])
+
   const missionDef = (MISSIONS as MissionDefinition[]).find((m) => m.id === snapshot.mission.missionId)
+  const isTutorialMission = snapshot.mode === 'mission' && snapshot.mission.missionId === 'm1-pcie-p2p'
+
+  const startTutorialNow = () => {
+    setTutorialConfirmOpen(false)
+    setLayerOpen(false)
+    controller.startTutorial()
+  }
+
+  const handleTutorialClick = () => {
+    setLayerOpen(false)
+    if (isTutorialMission) {
+      startTutorialNow()
+      return
+    }
+    setTutorialConfirmOpen((v) => !v)
+  }
 
   return (
     <header className="fl-topbar">
@@ -76,7 +103,13 @@ export default function TopBar() {
         <div className="fl-brand-text">
           <strong>FABRIC LAB</strong>
           <span>{snapshot.mode === 'mission' ? (
-            <em className="fl-mode-badge fl-mode-badge--mission">第 {missionDef?.index ?? '—'} 关 · {missionDef?.title || snapshot.mission.missionId}</em>
+            <em
+              className="fl-mode-badge fl-mode-badge--mission"
+              style={{ maxWidth: 230 }}
+              title={missionDef ? `第 ${missionDef.index} 关 · ${stripMissionOrdinal(missionDef.title)}` : snapshot.mission.missionId}
+            >
+              第 {missionDef?.index ?? '—'} 关 · {missionDef ? stripMissionOrdinal(missionDef.title) : snapshot.mission.missionId}
+            </em>
           ) : (
             <em className="fl-mode-badge">自由沙盒</em>
           )}</span>
@@ -145,20 +178,45 @@ export default function TopBar() {
         >
           <Terminal size={14} /><span>终端</span>
         </button>
-        <button type="button" className="fl-top-btn" onClick={() => openLeft('mission')} title="打开左侧任务面板与八关地图">
-          <Target size={14} /><span>任务</span>
-        </button>
         <button
           type="button"
           className="fl-top-btn"
           onClick={() => {
-            controller.startTutorial()
-            pushNotice('交互导览已开启：按提示在 3D 或面板中操作', 'info')
+            if (!leftOpen || leftTab !== 'mission') openLeft('mission')
           }}
-          title="开启交互式新手导览"
+          title="打开左侧任务面板与八关地图"
+          aria-expanded={leftOpen && leftTab === 'mission'}
         >
-          <Compass size={14} /><span>导览</span>
+          <Target size={14} /><span>任务</span>
         </button>
+        <div className="fl-popover-anchor" ref={tutorialRef}>
+          <button
+            type="button"
+            className={`fl-top-btn ${tutorialConfirmOpen ? 'is-active' : ''}`}
+            onClick={handleTutorialClick}
+            title="开启交互式新手导览（非教学任务拓扑时会先确认）"
+            aria-expanded={isTutorialMission ? undefined : tutorialConfirmOpen}
+            aria-haspopup={isTutorialMission ? undefined : 'dialog'}
+          >
+            <Compass size={14} /><span>导览</span>
+          </button>
+          {tutorialConfirmOpen && !isTutorialMission && (
+            <div className="fl-popover" role="dialog" aria-label="开启交互导览确认" style={{ width: 332, zIndex: 120 }}>
+              <div className="fl-popover__title" style={{ fontSize: 12 }}>开启交互导览？</div>
+              <p style={{ margin: '6px 0 10px', fontSize: 11.5, lineHeight: 1.65, color: '#c7d8f2' }}>
+                交互导览会载入第 1 关『PCIe 机内直连』教学拓扑，并引导你完成 5 步操作（选硬件 → 发流 → 对比路径 → 抓包 → 终端）。你当前的沙盒改动会重置（可在左栏存档后重开）。
+              </p>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <button type="button" className="fl-btn fl-btn--primary fl-btn--block" onClick={startTutorialNow}>
+                  开始导览（载入第 1 关）
+                </button>
+                <button type="button" className="fl-btn fl-btn--ghost fl-btn--block" onClick={() => setTutorialConfirmOpen(false)}>
+                  取消
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
         <button type="button" className="fl-top-btn" onClick={controller.focusOverview} title="复位镜头到拓扑全景（F 聚焦选中对象）">
           <Crosshair size={14} /><span>复位</span>
         </button>

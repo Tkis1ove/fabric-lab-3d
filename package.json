@@ -33,6 +33,7 @@
     "verify": "node scripts/verify-game.mjs",
     "verify:full": "node scripts/verify-full.mjs",
     "verify:channels": "node scripts/verify-channels.mjs",
+    "verify:ux": "node scripts/verify-ux-playtest.mjs",
     "deploy:pages": "node scripts/deploy-pages.mjs"
   },
   "dependencies": {

@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: "🎮 在线试玩地址（非 Issue 反馈）"
+    url: "https://tkis1ove.github.io/fabric-lab-3d/"
+    about: "直接在浏览器打开体验 Fabric Lab 3D，无需安装"
+  - name: "📖 贡献指南 CONTRIBUTING"
+    url: "https://github.com/Tkis1ove/fabric-lab-3d/blob/main/CONTRIBUTING.md"
+    about: "新增关卡、协议字段或拓扑预设前请先阅读字段约定与测试要求"

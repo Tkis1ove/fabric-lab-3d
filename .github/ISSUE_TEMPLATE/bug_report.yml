@@ -1,0 +1,106 @@
+name: "🐛 Bug 报告（行为异常 / 仿真语义错误 / 渲染问题）"
+description: "报告一个可以复现的 Bug。涉及拓扑或流量问题时附上「导出 JSON」可让维护者一键还原现场。"
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！提交前可先在 [在线试玩地址](https://tkis1ove.github.io/fabric-lab-3d/) 确认最新版本是否仍存在该问题。
+
+        **最有助于快速定位的两样东西**：
+        1. **拓扑 JSON**（导出的文件里已经包含所有设备、连线以及 `policy` 策略参数，维护者导入即可还原现场）；
+        2. 若属于协议语义 / 数值口径问题，请附上**规范或论文依据**（链接或章节号）。
+  - type: dropdown
+    id: environment
+    attributes:
+      label: "运行环境"
+      options:
+        - "GitHub Pages 在线版（https://tkis1ove.github.io/fabric-lab-3d/）"
+        - "本地开发服务器（npm run dev）"
+        - "本地构建预览（npm run build && npm run preview）"
+        - "其他（请在补充说明中注明 commit 或版本）"
+    validations:
+      required: true
+  - type: dropdown
+    id: scenario
+    attributes:
+      label: "发生场景"
+      options:
+        - "自由拓扑沙盒（非关卡）"
+        - "标题页 / 全局弹窗（百科、预设、暂停菜单等）"
+        - "第 1 关 m1-pcie-p2p（PCIe P2P）"
+        - "第 2 关 m2-gdr-path（GPUDirect RDMA）"
+        - "第 3 关 m3-verbs-ignite（RDMA Verbs）"
+        - "第 4 关 m4-pfc-dcqcn（PFC / DCQCN）"
+        - "第 5 关 m5-ecmp-entropy（ECMP 熵 / 哈希）"
+        - "第 6 关 m6-fail-slow（慢链路诊断）"
+        - "第 7 关 m7-in-network（NVLS / SHARP 在网计算）"
+        - "第 8 关 m8-diy-architect（DIY 32 GPU 架构）"
+        - "CLI 终端命令"
+        - "RDMA Verbs 面板 / 报文解剖器（非关卡特定）"
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: "浏览器 / 操作系统 / 显卡信息"
+      description: "例如：Chrome 131 / Windows 11 / Intel Arc B390。若出现黑屏、花屏或 3D 不渲染，可按 F12 打开控制台执行 `window.__FABRIC_LAB__?.scene?.getStats?.().rendererString` 并把输出贴在这里。"
+      placeholder: "例如：Edge 131 / Windows 11 / ANGLE (...) "
+    validations:
+      required: true
+  - type: textarea
+    id: phenomenon
+    attributes:
+      label: "现象描述与预期行为"
+      description: "看到了什么异常现象？正常情况下应该发生什么？"
+      value: |
+        实际现象：
+
+
+        预期行为：
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: "复现步骤"
+      description: "按顺序写清点击了哪个面板/按钮、调了哪个开关或参数、执行了什么 CLI 命令、跑了多久或点了几次验收。"
+      value: |
+        1. 打开……，载入预设 / 关卡……
+        2. 在左侧「……」面板点击 / 设置……
+        3. 点击「……」后观察到……
+    validations:
+      required: true
+  - type: textarea
+    id: topology-json
+    attributes:
+      label: "拓扑 JSON（涉及拓扑 / 流量 / 策略问题时强烈建议附上）"
+      description: "导出方法：左侧切到「搭建」标签 → 展开最下方的「保存 / 导入 / 导出」折叠卡 → 点「导出 JSON」下载文件，把内容粘贴到下方（或直接把 .json 文件拖进本输入框上传）。也可以展开「粘贴 JSON 文本导入 / 查看当前 JSON」点「填入当前拓扑」后全选复制。维护者会在同一面板点「导入 JSON」导入。与拓扑无关的问题可留空。"
+      render: json
+      placeholder: "在此粘贴导出的拓扑 JSON（或拖入 .json 文件）"
+    validations:
+      required: false
+  - type: textarea
+    id: protocol-evidence
+    attributes:
+      label: "协议 / 硬件机理依据（若属于仿真语义或数值口径问题）"
+      description: "如果问题出在协议行为、报文字节布局、队列语义或带宽口径而非界面崩溃，请附上规范/论文名称、章节号或链接，以及你认为正确的数值或状态转换。"
+      placeholder: "例如：依据 InfiniBand Architecture Vol.1 或 IEEE 802.1Qbb ... 章节，正确的行为应为 ..."
+    validations:
+      required: false
+  - type: textarea
+    id: logs
+    attributes:
+      label: "控制台报错 / 截图 / 录屏"
+      description: "按 F12 → Console 查看是否有红色报错并粘贴文本；也可以直接把图片、GIF 或视频文件拖进输入框上传。"
+      render: text
+    validations:
+      required: false
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: "提交前确认"
+      options:
+        - label: "我确认该问题在最新在线版或最新 main 代码上仍可复现，且描述中不含未公开的商业机密信息"
+          required: true

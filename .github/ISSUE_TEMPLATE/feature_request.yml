@@ -1,0 +1,74 @@
+name: "💡 新实验 / 新协议场景 / 新功能提议"
+description: "提议一个新的教学关卡、协议机制、流控算法、拓扑预设、CLI 命令或交互改进。"
+title: "[Proposal] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        欢迎提议新内容！在描述想法前，建议先浏览 [贡献指南 CONTRIBUTING](https://github.com/Tkis1ove/fabric-lab-3d/blob/main/CONTRIBUTING.md)：
+        本项目定位是**「因果机理教学沙盒」**（让抽象机制看得见、可交互），而不是替代 ns-3 / ASTRA-sim 的逐包高精度工业仿真器。围绕核心机理做可玩、可观察、可验证的实验，最容易落地。
+  - type: dropdown
+    id: kind
+    attributes:
+      label: "提议类型"
+      options:
+        - "新教学关卡（Mission）"
+        - "新协议机制 / 报文字段（如 UALink、UEC 细化、NVLink 细节等）"
+        - "新流控 / 拥塞控制算法（如 Timely、HPCC、Swift 等）"
+        - "新拓扑预设（Preset）或一键骨干模式（Fabric Pattern）"
+        - "新 CLI 命令 / 诊断工具 / 采集指标"
+        - "百科手册条目 / 数值口径修正"
+        - "3D 渲染 / 交互体验 / 音效改进"
+        - "构建、测试或工程化改进"
+        - "其他"
+    validations:
+      required: true
+  - type: input
+    id: core-concept
+    attributes:
+      label: "一句话核心机理"
+      description: "希望玩家玩过这一块之后真正理解的那个「因果机制」是什么？"
+      placeholder: "例如：为什么收敛比下随机逐包喷洒会把大象流拖垮，而基于 BTH DestQP 熵的流级/子流路由能缓解"
+    validations:
+      required: true
+  - type: textarea
+    id: motivation
+    attributes:
+      label: "工程背景与使用场景"
+      description: "你在算子 / 训练框架 / 推理部署或真实集群运维中，遇到过什么现象、报错或配置项，让你觉得游戏应该补上这一块？"
+    validations:
+      required: true
+  - type: textarea
+    id: interaction
+    attributes:
+      label: "期望的交互与 3D 可视化方式"
+      description: "希望用户摆什么设备、怎么连线、调哪个开关或执行什么命令；能看到什么颜色的数据流、队列柱、协议头字节段或 KPI 指标变化？"
+      value: |
+        初始场景（单机 / 多机、预设或拓扑结构）：
+
+
+        用户可做的操作：
+
+
+        希望观察到的可视化与指标：
+    validations:
+      required: true
+  - type: textarea
+    id: spec-basis
+    attributes:
+      label: "协议规则、关键参数与参考资料（建议附出处）"
+      description: "请给出规范/论文名称、章节链接或官方技术文档 URL，以及关键阈值、状态机或字节布局。若涉及带宽/延迟数字，请注明单向还是双向、Gb/s 还是 GB/s、线速还是有效载荷。"
+      placeholder: "规范/论文链接 + 关键参数表或公式 ..."
+    validations:
+      required: false
+  - type: dropdown
+    id: contribute-pr
+    attributes:
+      label: "你是否愿意自己实现并提 PR？"
+      options:
+        - "愿意，先讨论方案再动手"
+        - "愿意，我会参考 CONTRIBUTING 直接提 PR"
+        - "暂时只提想法，看看社区有没有人感兴趣"
+    validations:
+      required: true

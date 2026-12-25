@@ -372,6 +372,19 @@ export class SceneManager implements ISceneManager {
   }[] = [];
   private activeTrailsByFlowId = new Map<string, (typeof this.flowTrailPool)[number]>();
   private emptyTrailGeo!: THREE.BufferGeometry;
+  private flowArrowPool!: InstPool;
+  private flowEndPool!: InstPool;
+  private readonly flowArrowQuat = new THREE.Quaternion();
+  private readonly flowArrowPos = new THREE.Vector3();
+  private readonly flowArrowTan = new THREE.Vector3();
+  private readonly flowArrowCol = new THREE.Color();
+
+  /* ===================== Device body self-glow (no ground circles) ===================== */
+  private bodyGlowGroup!: THREE.Group;
+  private bodyGlowOuterMat!: THREE.MeshBasicMaterial;
+  private bodyGlowInnerMat!: THREE.MeshBasicMaterial;
+  private bodyGlowVariantKey: string | null = null;
+  private lastSoloCameraFlowId: string | null = null;
   private explodeRoot!: THREE.Group;
   private explodeGuidesGeo!: THREE.BufferGeometry;
   private explodeGuides!: THREE.LineSegments;
@@ -761,8 +774,8 @@ export class SceneManager implements ISceneManager {
     this.downXGeo = xb.build() ?? new THREE.BoxGeometry(1, 0.2, 0.2);
     this.hlOrbGeo = new THREE.SphereGeometry(0.13, 8, 6);
     this.burstGeo = new THREE.OctahedronGeometry(0.08, 0);
-    this.dataTokenGeo = new THREE.OctahedronGeometry(0.19, 0);
-    this.dataTokenGeo.scale(0.62, 0.62, 1.9);
+    this.dataTokenGeo = new THREE.OctahedronGeometry(0.22, 0);
+    this.dataTokenGeo.scale(0.95, 0.95, 2.0);
     this.fbTokenGeo = new THREE.OctahedronGeometry(0.18, 0);
     this.ctrlTokenGeo = new THREE.BoxGeometry(0.24, 0.24, 0.24);
     this.unitBoxGeo = new THREE.BoxGeometry(1, 1, 1);
@@ -808,6 +821,25 @@ export class SceneManager implements ISceneManager {
         mesh, mat, curve: null, segMap: new Map(), flowId: '', linkSeq: null, flowCount: 0, ox: 0, oz: 0, ownedGeo: null,
       });
     }
+
+    // Direction chevrons & endpoint markers along continuous flow trails
+    const arrowGeo = new THREE.ConeGeometry(0.12, 0.32, 6);
+    arrowGeo.rotateX(Math.PI / 2); // point tip along +Z so setFromUnitVectors(+Z, tangent) orients it along travel
+    const endGeo = new THREE.SphereGeometry(0.14, 10, 8);
+    const arrowMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.96, depthWrite: false, toneMapped: false });
+    const endMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.95, depthWrite: false, toneMapped: false });
+    this.sharedGeos.push(arrowGeo, endGeo);
+    this.sharedMats.push(arrowMat, endMat);
+    this.flowArrowPool = new InstPool(arrowGeo, arrowMat, 128, this.flowTrailGroup);
+    this.flowEndPool = new InstPool(endGeo, endMat, 32, this.flowTrailGroup);
+
+    // Device body self-glow shells (BackSide outer halo + FrontSide subtle surface sheen — zero ground rings)
+    this.bodyGlowOuterMat = new THREE.MeshBasicMaterial({ color: 0x38f2d0, transparent: true, opacity: 0.26, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.BackSide, toneMapped: false });
+    this.bodyGlowInnerMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.11, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.FrontSide, toneMapped: false });
+    this.sharedMats.push(this.bodyGlowOuterMat, this.bodyGlowInnerMat);
+    this.bodyGlowGroup = new THREE.Group();
+    this.bodyGlowGroup.visible = false;
+    this.fxGroup.add(this.bodyGlowGroup);
     this.torusPool = new InstPool(this.torusGeo, this.glowBasicMat, 512, this.fxGroup);
     this.beaconPool = new InstPool(this.beaconGeo, this.glowBasicMat, BEACON_CAP, this.fxGroup);
     this.queuePool = new InstPool(this.queueGeo, this.queueMat, QUEUE_CAP, this.fxGroup);
@@ -961,6 +993,7 @@ export class SceneManager implements ISceneManager {
     if (this.dragDeviceId !== null) this.cancelDeviceDrag();
     if (this.explodeRoot) this.resetExplodeVisual();
     this.resetFlowTrailsVisual();
+    if (this.bodyGlowGroup) { this.bodyGlowGroup.visible = false; this.bodyGlowVariantKey = null; }
 
     // Instanced device wrappers — dispose wrapper buffers only (geometry & material are shared!)
     for (const batch of this.batches.values()) {
@@ -2698,6 +2731,12 @@ export class SceneManager implements ISceneManager {
           sr *= 0.62; sg *= 0.62; sb *= 0.62;
           gm *= 0.45;
         }
+        // Selected hardware brightens its own body; hover gently lifts its body brightness (no floor circles)
+        if (d.id === ui.selectedDeviceId && d.id !== this.explodeVisibleDeviceId) {
+          sr *= 1.24; sg *= 1.3; sb *= 1.32;
+        } else if (d.id === this.hoverDeviceId && d.id !== ui.selectedDeviceId) {
+          sr *= 1.25; sg *= 1.25; sb *= 1.25;
+        }
 
         _col.setRGB(sr, sg, sb);
 
@@ -2748,6 +2787,39 @@ export class SceneManager implements ISceneManager {
     }
   }
 
+  private updateBodySelfGlow(ui: SceneUiState): void {
+    const id = ui.selectedDeviceId;
+    const rt = id ? this.deviceRtMap.get(id) : undefined;
+    if (!rt || !this.isDeviceShown(rt, ui) || id === this.explodeVisibleDeviceId) {
+      this.bodyGlowGroup.visible = false;
+      this.bodyGlowVariantKey = null;
+      return;
+    }
+    if (this.bodyGlowVariantKey !== rt.variantKey) {
+      // Rebuild lightweight wrapper meshes sharing cached geometries (never dispose shared geometries)
+      this.bodyGlowGroup.clear();
+      const vg = this.getVariantGeometry(rt.variantKey);
+      const addShell = (geo: THREE.BufferGeometry | null, mat: THREE.Material, sx: number, sy: number, sz: number) => {
+        if (!geo) return;
+        const m = new THREE.Mesh(geo, mat);
+        m.scale.set(sx, sy, sz);
+        m.renderOrder = 8;
+        this.bodyGlowGroup.add(m);
+      };
+      for (const geo of [vg.metal, vg.matte]) {
+        addShell(geo, this.bodyGlowInnerMat, 1.012, 1.02, 1.012);
+        addShell(geo, this.bodyGlowOuterMat, 1.045, 1.09, 1.045);
+      }
+      this.bodyGlowVariantKey = rt.variantKey;
+    }
+    const bob = rt.device.kind === 'sm' ? Math.sin(this.visualTime * 1.7) * 0.14 : 0;
+    this.bodyGlowGroup.position.set(rt.pos.x, rt.pos.y + bob, rt.pos.z);
+    const breath = 0.88 + 0.12 * Math.sin(this.visualTime * 3.6);
+    this.bodyGlowOuterMat.opacity = 0.32 * breath;
+    this.bodyGlowInnerMat.opacity = 0.16 * breath;
+    this.bodyGlowGroup.visible = true;
+  }
+
   private updateDeviceIndicators(simState: SimRenderState, ui: SceneUiState): void {
     _quat.identity();
 
@@ -2763,31 +2835,8 @@ export class SceneManager implements ISceneManager {
       }
     }
 
-    // Selected device: breathing cyan-white floor halo ring
-    if (ui.selectedDeviceId) {
-      const rt = this.deviceRtMap.get(ui.selectedDeviceId);
-      if (rt && this.isDeviceShown(rt, ui)) {
-        const r = Math.max(rt.footprint.x, rt.footprint.z) * 0.84;
-        const breath = 0.85 + 0.2 * Math.sin(this.visualTime * 4.2);
-        _col.setRGB(0.55, 0.95, 1.0).multiplyScalar(breath);
-        this.selectRingPool.pushSimple(rt.pos.x, 0.14, rt.pos.z, r * (1 + 0.03 * Math.sin(this.visualTime * 4.2)), _quat, _col);
-        _col.setRGB(0.35, 0.85, 1.0).multiplyScalar(breath * 0.8);
-        this.selectRingPool.pushSimple(rt.pos.x, 0.14, rt.pos.z, r * 0.78, _quat, _col);
-      }
-    }
-
-    // Hover soft device-tinted oval halo (hugs actual footprint X/Z, sits right at board level — never looks like a white cable)
-    if (this.hoverDeviceId && this.hoverDeviceId !== ui.selectedDeviceId && this.hoverTokenId === null && this.hoverDeviceId !== this.explodeVisibleDeviceId) {
-      const rt = this.deviceRtMap.get(this.hoverDeviceId);
-      if (rt && this.isDeviceShown(rt, ui)) {
-        const pulse = 1 + 0.03 * Math.sin(this.visualTime * 6);
-        const rx = Math.max(0.85, rt.footprint.x * 0.64) * pulse;
-        const rz = Math.max(0.85, rt.footprint.z * 0.62) * pulse;
-        _col.copy(cachedColor(rt.accentHex)).lerp(C_WHITE_CYAN, 0.15);
-        _quat.identity();
-        this.hoverPool.pushTRS(rt.pos.x, rt.pos.y - 0.12, rt.pos.z, rx, 1, rz, _quat, _col);
-      }
-    }
+    // Selected & hover feedback is rendered directly on the hardware body itself (no ground rings/circles)
+    this.updateBodySelfGlow(ui);
 
     // Pending connect source: amber rotating double rings
     if (ui.pendingConnectSourceId) {
@@ -2898,6 +2947,8 @@ export class SceneManager implements ISceneManager {
       if (s.ownedGeo) { s.ownedGeo.dispose(); s.ownedGeo = null; }
       s.mesh.geometry = this.emptyTrailGeo;
     }
+    if (this.flowArrowPool) { this.flowArrowPool.begin(); this.flowArrowPool.end(); }
+    if (this.flowEndPool) { this.flowEndPool.begin(); this.flowEndPool.end(); }
   }
 
   private rebuildFlowTrailSlot(
@@ -2910,29 +2961,16 @@ export class SceneManager implements ISceneManager {
     const srcRt = this.deviceRtMap.get(fv.srcId);
     const dstRt = this.deviceRtMap.get(fv.dstId);
     if (!srcRt || !dstRt) { s.mesh.visible = false; s.curve = null; return; }
+    const pushPt = (x: number, y: number, z: number) => pts.push(new THREE.Vector3(x, y, z));
 
-    const laneGap = 0.34;
-    const laneOffset = (slotIdx - (visCount - 1) / 2) * laneGap * (solo ? 0 : 1);
-    const dx = dstRt.pos.x - srcRt.pos.x;
-    const dz = dstRt.pos.z - srcRt.pos.z;
-    const lenXZ = Math.hypot(dx, dz) || 1;
-    const ox = (-dz / lenXZ) * laneOffset;
-    const oz = (dx / lenXZ) * laneOffset;
-    const liftY = 0.17;
-
+    // Follow the actual physical link curves (on-board PCB trace lanes for internal links, cable curves for fabric links)
+    // Lateral separation keeps concurrent flows side-by-side without overlapping.
+    const laneOffsetBase = slotIdx - (visCount - 1) / 2;
     const pts: THREE.Vector3[] = [];
-    const segEntries: { linkId: string; startIdx: number; ab: boolean }[] = [];
-    const pushPt = (x: number, y: number, z: number) => pts.push(new THREE.Vector3(x + ox, y + liftY, z + oz));
-
-    // Clean topology-style routing line through ordered node positions (no roller-coaster per-link sag)
-    const liftForRt = (nodeRt: DeviceRuntime, isEndpoint: boolean) => {
-      if (isEndpoint) return nodeRt.device.kind === 'nic' ? 0.45 : 0.55;
-      return nodeRt.isExternalSwitch ? 2.1 : 1.05; // hover neatly above switch housings / NIC cages
-    };
-    pushPt(srcRt.pos.x, srcRt.pos.y + liftForRt(srcRt, true) - liftY, srcRt.pos.z);
+    const segEntries: { linkId: string; startIdx: number; endIdx: number; ab: boolean }[] = [];
     const links = fv.pathLinkIds;
     let prevNodeId = fv.srcId;
-    let prevX = srcRt.pos.x, prevZ = srcRt.pos.z;
+    const tmp = this.flowArrowPos;
 
     for (let i = 0; i < links.length; i++) {
       const lr = this.linkRtMap.get(links[i]);
@@ -2940,38 +2978,75 @@ export class SceneManager implements ISceneManager {
       let ab: boolean;
       if (lr.link.a === prevNodeId) ab = true;
       else if (lr.link.b === prevNodeId) ab = false;
-      else {
-        const aP = lr.aRt.pos, bP = lr.bRt.pos;
-        ab = ((aP.x - prevX) ** 2 + (aP.z - prevZ) ** 2) <= ((bP.x - prevX) ** 2 + (bP.z - prevZ) ** 2);
-      }
-      const nextNodeRt = ab ? lr.bRt : lr.aRt;
-      const np = nextNodeRt.pos;
-      // Midpoint raised slightly keeps corners gentle without sagging to device bases
-      const mx = (prevX + np.x) * 0.5, mz = (prevZ + np.z) * 0.5;
-      const prevLiftAbs = i === 0 ? srcRt.pos.y + liftForRt(srcRt, true) : (lr.aRt.device.id === prevNodeId ? lr.aRt.pos.y + liftForRt(lr.aRt, false) : lr.bRt.pos.y + liftForRt(lr.bRt, false));
-      const nextLiftAbs = np.y + liftForRt(nextNodeRt, i === links.length - 1);
+      else ab = true;
+
+      // Chord direction of traversal for stable parallel lane offsets (samplesAB is A->B, samplesBA is B->A)
+      const inX = ab ? lr.aRt.pos.x : lr.bRt.pos.x, inZ = ab ? lr.aRt.pos.z : lr.bRt.pos.z;
+      const outX = ab ? lr.bRt.pos.x : lr.aRt.pos.x, outZ = ab ? lr.bRt.pos.z : lr.aRt.pos.z;
+      const cdx = outX - inX, cdz = outZ - inZ;
+      const clen = Math.hypot(cdx, cdz) || 1;
+      const isInternal = lr.link.medium === 'pcie' || lr.link.medium === 'nvlink' || lr.link.medium === 'smp';
+      const laneGap = isInternal ? 0.065 : 0.22;
+      const laneOff = solo ? 0 : laneOffsetBase * laneGap;
+      const ox = (-cdz / clen) * laneOff, oz = (cdx / clen) * laneOff;
+      // Lift trails cleanly above physical cable tubes (cable radius ~0.046) / PCB surface so colored line & beads never hide inside cables
+      const liftY = isInternal ? 0.09 : 0.26;
+
+    const posArr = ab ? lr.samplesAB : lr.samplesBA;
+      const tanArr = ab ? lr.tangAB : lr.tangBA;
+      const SAMPLES_PER_LINK = 8;
       const startIdx = pts.length;
-      pushPt(mx, (prevLiftAbs + nextLiftAbs) * 0.5 + 0.35, mz);
-      pushPt(np.x, nextLiftAbs - liftY, np.z);
-      segEntries.push({ linkId: links[i], startIdx, ab });
-      prevNodeId = nextNodeRt.device.id;
-      prevX = np.x; prevZ = np.z;
+      for (let k = 0; k < SAMPLES_PER_LINK; k++) {
+        const t = k / (SAMPLES_PER_LINK - 1);
+        this.sampleTable(posArr, tanArr, t, tmp, null);
+        const x = tmp.x + ox, y = tmp.y + liftY, z = tmp.z + oz;
+        // Skip exact duplicate junction points to avoid zero-length CatmullRom segments
+        if (pts.length > startIdx || pts.length > 0) {
+          const prevP = pts[pts.length - 1];
+          if (Math.abs(prevP.x - x) < 0.015 && Math.abs(prevP.y - y) < 0.015 && Math.abs(prevP.z - z) < 0.015 && k < SAMPLES_PER_LINK - 1) continue;
+        }
+        pts.push(new THREE.Vector3(x, y, z));
+      }
+      const endIdx = pts.length - 1;
+      segEntries.push({ linkId: links[i], startIdx, endIdx, ab });
+      prevNodeId = ab ? lr.link.b : lr.link.a;
     }
-    pushPt(dstRt.pos.x, dstRt.pos.y + 0.5 - liftY, dstRt.pos.z);
+
+    if (pts.length < 2) {
+      pushPt(srcRt.pos.x, srcRt.pos.y + 0.1, srcRt.pos.z);
+      pushPt(dstRt.pos.x, dstRt.pos.y + 0.1, dstRt.pos.z);
+    }
 
     const denom = Math.max(1, pts.length - 1);
+    const curve = new THREE.CatmullRomCurve3(pts, false, 'centripetal', 0.5);
+    // Exact arc-length fractions per link segment so getPointAt() spaces beads/arrows evenly by physical distance
+    const divisions = Math.max(100, pts.length * 6);
+    const lengths = curve.getLengths(divisions);
+    const totalLen = Math.max(1e-4, lengths[divisions]);
+    const arcFractionAt = (paramIdx: number) => {
+      const uParam = Math.max(0, Math.min(1, paramIdx / denom));
+      const pos = uParam * divisions;
+      const i0 = Math.min(divisions - 1, Math.floor(pos));
+      const frac = pos - i0;
+      const len = lengths[i0] + (lengths[i0 + 1] - lengths[i0]) * frac;
+      return Math.max(0, Math.min(1, len / totalLen));
+    };
+
     const segMap = new Map<string, { u0: number; u1: number; ab: boolean }>();
     for (const se of segEntries) {
       segMap.set(se.linkId, {
-        u0: Math.max(0, Math.min(1, se.startIdx / denom)),
-        u1: Math.max(0, Math.min(1, (se.startIdx + 3) / denom)),
+        u0: arcFractionAt(se.startIdx),
+        u1: arcFractionAt(se.endIdx),
         ab: se.ab,
       });
     }
 
-    const curve = new THREE.CatmullRomCurve3(pts, false, 'centripetal', 0.5);
-    const tubularSegs = Math.min(160, Math.max(32, pts.length * 3));
-    const radius = solo ? 0.082 : 0.058;
+    const tubularSegs = Math.min(220, Math.max(40, pts.length * 3));
+    const anyExternal = links.some((lid) => {
+      const lr = this.linkRtMap.get(lid);
+      return lr ? (lr.link.medium !== 'pcie' && lr.link.medium !== 'nvlink' && lr.link.medium !== 'smp') : false;
+    });
+    const radius = solo ? (anyExternal ? 0.06 : 0.032) : (anyExternal ? 0.052 : 0.028);
     const geo = new THREE.TubeGeometry(curve, tubularSegs, radius, 6, false);
 
     if (s.ownedGeo) s.ownedGeo.dispose();
@@ -2982,14 +3057,19 @@ export class SceneManager implements ISceneManager {
     s.flowId = fv.id;
     s.linkSeq = fv.pathLinkIds;
     s.flowCount = visCount;
-    s.ox = ox; s.oz = oz;
+    s.ox = 0; s.oz = 0;
   }
 
   private updateFlowTrails(simState: SimRenderState, ui: SceneUiState): void {
     const enabled = ui.heatmapMode === 'flow' && ui.layerVisibility.flowRibbons && ui.layerVisibility.links;
+    this.flowArrowPool.begin();
+    this.flowEndPool.begin();
     if (!enabled) {
       this.flowTrailGroup.visible = false;
+      this.flowArrowPool.end();
+      this.flowEndPool.end();
       this.activeTrailsByFlowId.clear();
+      this.lastSoloCameraFlowId = null;
       return;
     }
     this.flowTrailGroup.visible = true;
@@ -3020,11 +3100,52 @@ export class SceneManager implements ISceneManager {
         this.rebuildFlowTrailSlot(s, fv, i, visCount, Boolean(ui.soloFlowId));
       }
       if (!s.curve) { s.mesh.visible = false; continue; }
-      if (s.mat.color.getHexString() !== fv.color.replace('#', '').toLowerCase()) s.mat.color.set(fv.color);
-      s.mat.opacity = ui.soloFlowId ? 0.96 : 0.88;
+      // Clear saturated flow track (solid alpha, no additive glow); bright pastel beads ride visibly along it
+      s.mat.color.set(fv.color);
+      s.mat.opacity = ui.soloFlowId ? 0.86 : 0.78;
       s.mesh.visible = true;
       this.activeTrailsByFlowId.set(fv.id, s);
+
+      // Direction chevrons along trail + start/end markers (so direction & endpoints are unmistakable)
+      if (s.curve) {
+        this.flowArrowCol.set(fv.color).lerp(_white, 0.55);
+        const arrowsU = ui.soloFlowId ? [0.1, 0.26, 0.42, 0.58, 0.74, 0.9] : [0.25, 0.75];
+        for (const u of arrowsU) {
+          const pos = s.curve.getPointAt(u, this.flowArrowPos);
+          s.curve.getTangentAt(u, this.flowArrowTan).normalize();
+          this.flowArrowQuat.setFromUnitVectors(_zAxis, this.flowArrowTan);
+          const sc = (ui.soloFlowId ? 0.8 : 0.65) * (u === arrowsU[0] ? 1.1 : 1);
+          this.flowArrowPool.pushTRS(pos.x, pos.y + 0.08, pos.z, sc, sc, sc, this.flowArrowQuat, this.flowArrowCol);
+        }
+        s.curve.getPointAt(0, this.flowArrowPos);
+        this.flowArrowCol.set(fv.color);
+        this.flowEndPool.pushSimple(this.flowArrowPos.x, this.flowArrowPos.y, this.flowArrowPos.z, 1.2, this.flowArrowQuat.identity(), this.flowArrowCol);
+        s.curve.getPointAt(1, this.flowArrowPos);
+        this.flowEndPool.pushSimple(this.flowArrowPos.x, this.flowArrowPos.y, this.flowArrowPos.z, 1.65, this.flowArrowQuat.identity(), this.flowArrowCol);
+      }
     }
+    // Auto-frame the full solo route once when user enters (or switches) solo focus; never fight manual orbit afterwards
+    if (ui.soloFlowId) {
+      if (this.lastSoloCameraFlowId !== ui.soloFlowId) {
+        const soloSlot = this.flowTrailPool.find((sl) => sl.mesh.visible && sl.flowId === ui.soloFlowId && sl.curve);
+        if (soloSlot && soloSlot.ownedGeo) {
+          soloSlot.ownedGeo.computeBoundingBox();
+          const b = soloSlot.ownedGeo.boundingBox!;
+          const cx = (b.min.x + b.max.x) / 2, cy = (b.min.y + b.max.y) / 2, cz = (b.min.z + b.max.z) / 2;
+          const span = Math.max(b.max.x - b.min.x, b.max.z - b.min.z, b.max.y - b.min.y);
+          const target = new THREE.Vector3(cx, cy, cz);
+          const dir = new THREE.Vector3(0.6, 0.68, 0.92).normalize();
+          const dist = Math.max(42, span * 1.88);
+          this.startFlight(target.clone().addScaledVector(dir, dist), target, false);
+          this.lastSoloCameraFlowId = ui.soloFlowId;
+        }
+      }
+    } else {
+      this.lastSoloCameraFlowId = null;
+    }
+
+    this.flowArrowPool.end();
+    this.flowEndPool.end();
   }
 
   private computeFlowStyle(
@@ -3263,23 +3384,19 @@ export class SceneManager implements ISceneManager {
   private computeTokenWorldPos(t: SimRenderState['tokens'][number], outPos: THREE.Vector3, outTan: THREE.Vector3 | null): void {
     const lr = this.linkRtMap.get(t.linkId);
     const p = t.progress < 0 ? 0 : t.progress > 1 ? 1 : t.progress;
-    const forward = lr
-      ? (t.fromId !== lr.link.b || t.toId === lr.link.b
-        ? (t.fromId !== lr.link.a && t.toId === lr.link.a ? false : true)
-        : false)
-      : true;
+    const tokenAb = lr ? (t.toId === lr.link.b || (t.toId !== lr.link.a && t.fromId === lr.link.b)) : true;
 
     // Continuous trail mode: flow tokens glide right down the center of their flow's colored trail curve
     const trail = t.flowId ? this.activeTrailsByFlowId.get(t.flowId) : undefined;
     if (trail && trail.curve) {
       const seg = trail.segMap.get(t.linkId);
       if (seg) {
-        const frac = forward === seg.ab ? p : 1 - p;
+        const frac = tokenAb === seg.ab ? p : 1 - p;
         const u = Math.max(0, Math.min(1, seg.u0 + frac * (seg.u1 - seg.u0)));
-        trail.curve.getPoint(u, outPos);
+        trail.curve.getPointAt(u, outPos);
         if (outTan) {
-          trail.curve.getTangent(u, outTan);
-          if (forward !== seg.ab) outTan.negate();
+          trail.curve.getTangentAt(u, outTan);
+          if (tokenAb !== seg.ab) outTan.negate();
           if (outTan.lengthSq() < 1e-8) outTan.set(0, 0, 1);
           else outTan.normalize();
         }
@@ -3288,7 +3405,7 @@ export class SceneManager implements ISceneManager {
     }
 
     if (lr) {
-      if (forward) this.sampleTable(lr.samplesAB, lr.tangAB, p, outPos, outTan);
+      if (tokenAb) this.sampleTable(lr.samplesAB, lr.tangAB, p, outPos, outTan);
       else this.sampleTable(lr.samplesBA, lr.tangBA, p, outPos, outTan);
       if (outTan) {
         outPos.x += -outTan.z * t.laneOffset * 0.07;
@@ -3348,13 +3465,14 @@ export class SceneManager implements ISceneManager {
       let groupIdx: number;
       const lrForMed = this.linkRtMap.get(t.linkId);
       const internalMed = lrForMed ? (lrForMed.link.medium === 'pcie' || lrForMed.link.medium === 'nvlink' || lrForMed.link.medium === 'smp') : false;
-      let s = internalMed ? 0.62 : 1;
+      const onTrail = Boolean(t.flowId && this.activeTrailsByFlowId.get(t.flowId)?.curve);
+      let s = onTrail ? (internalMed ? 0.55 : 0.72) : (internalMed ? 0.95 : 1.1);
 
       if (isData) {
         pool = this.dataTokens;
         groupIdx = 0;
         const fc = this.flowColTmpMap.get(t.flowId);
-        if (fc) _col.copy(fc);
+        if (fc) _col.copy(fc).lerp(_white, onTrail ? 0.45 : 0.05);
         else if (k === 'nvlink') _col.copy(C_NVLINK);
         else if (k === 'tlp' || k === 'dma') _col.copy(C_PCIE);
         else {

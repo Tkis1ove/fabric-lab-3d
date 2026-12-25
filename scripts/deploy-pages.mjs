@@ -13,7 +13,7 @@
  *   npm run deploy:pages                # 先执行 npm run build 再发布
  *   npm run deploy:pages -- --no-build  # 跳过构建，直接发布现有 dist/
  */
-import { execSync, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { chmodSync, cpSync, existsSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -31,6 +31,19 @@ function git(args, cwd = ROOT) {
     throw new Error(`git ${args.join(' ')} 执行失败（退出码 ${r.status}）：\n${(r.stderr || r.stdout || '').trim()}`);
   }
   return (r.stdout || '').trim();
+}
+
+function runNodeTool(scriptRelPath, args) {
+  const scriptPath = join(ROOT, scriptRelPath);
+  if (!existsSync(scriptPath)) {
+    throw new Error(`找不到构建工具入口 ${scriptRelPath}，请先执行 npm ci 安装依赖。`);
+  }
+  // 直接用当前 node.exe 调用 tsc / vite，避免 Windows 下嵌套 npm.cmd / cmd.exe 触发 0xC000013A 异常退出
+  const r = spawnSync(process.execPath, [scriptPath, ...args], { cwd: ROOT, stdio: 'inherit' });
+  if (r.error) throw r.error;
+  if (r.status !== 0) {
+    throw new Error(`${scriptRelPath} ${args.join(' ')} 执行失败（退出码 ${r.status}）`);
+  }
 }
 
 function gitOptional(args, cwd = ROOT) {
@@ -83,8 +96,9 @@ if (!authorName || !authorEmail) {
 if (NO_BUILD) {
   console.log('① 已指定 --no-build，跳过构建，使用现有 dist/');
 } else {
-  console.log('① 正在执行生产构建（npm run build）...');
-  execSync('npm run build', { cwd: ROOT, stdio: 'inherit' });
+  console.log('① 正在执行生产构建（tsc -b && vite build）...');
+  runNodeTool('node_modules/typescript/bin/tsc', ['-b']);
+  runNodeTool('node_modules/vite/bin/vite.js', ['build']);
 }
 if (!existsSync(join(DIST, 'index.html'))) {
   throw new Error('未找到 dist/index.html，构建产物不完整，发布中止。');

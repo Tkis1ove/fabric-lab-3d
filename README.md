@@ -16,6 +16,10 @@
 | **RoCEv2 PFC / DCQCN 拥塞风暴** | **单机 HGX 与 NVLS 集合通信** |
 | ![PFC 拥塞与 DCQCN](https://tkis1ove.github.io/fabric-lab-3d/screenshots/04-m4-congestion.png) | ![HGX NVLS 集合通信](https://tkis1ove.github.io/fabric-lab-3d/screenshots/02-hgx-nvlink.png) |
 
+**逐硬件图鉴百科 · 12 篇专章与原创 SVG 结构插画（点 3D 硬件即可直达对应专章）**
+
+![硬件图鉴百科](https://tkis1ove.github.io/fabric-lab-3d/screenshots/05-hardware-guide.png)
+
 > 完整 13 章背景调研与规范出处见：[AI-Infra 网络与互联调研报告](./docs/AI-Infra-网络与互联调研报告.md)。
 
 ## 游戏目标与玩法
@@ -24,6 +28,7 @@
 - **自由拓扑沙盒**：添加/拖拽/连接 GPU、CPU/RC、PCIe Switch、NVSwitch、HCA/NIC、IB/以太网 Leaf/Spine、存储、Subnet Manager；一键生成 Clos、Rail-Clos、Rail-only、三层 Fat-tree、Dragonfly、Torus、背靠背拓扑；支持撤销/重做、本地多存档、JSON 导入导出。
 - **RDMA Verbs 实验台**：真实模拟 `PD/MR/QP/CQ`、权限多重闸门、`RESET→INIT→RTR→RTS`、OOB / RDMA-CM 名片交换、WQE/DBR/UAR Doorbell、Inline、纯 Write 不消耗接收 WQE、Write+Imm 的 `imm_data`、RNR/超时/访问权限重试、QP `ERR` 冲刷与恢复、手动/自动/事件 CQ 与 CQ Overrun。
 - **报文解剖器**：查看正在飞行的数据块（支持镜头跟随）或在手动组包台拼装 IB / RoCEv1 / RoCEv2 / CNP / PFC / PCIe TLP / UET 报文，按字节比例显示每一层头与字段。
+- **逐硬件图鉴百科**：11 种硬件（GPU、CPU/NUMA、PCIe Switch、NVSwitch、HCA/NIC、NVMe 存储、IB Leaf/Spine、RoCE Leaf/Spine、Subnet Manager）与线缆/光模块介质各有独立专章，配**原创精致 SVG 硬件结构插画**（引线标注部件与参数）、核心参数卡、数据面/控制面旅程、游戏内实验指南与规范出处；在 3D 中点选设备可一键跳转对应专章，支持全文检索、章内目录与相关章节互跳。
 
 ## 如何运行
 
@@ -41,7 +46,7 @@ npm run preview      # 预览构建产物
 自检与测试：
 
 ```bash
-npm test                    # 36 项协议与八关基线/参考解/反取巧可解性单元测试（纯 Node，无需浏览器）
+npm test                    # 41 项单元测试：36 项协议与关卡 + 5 项百科图鉴/SVG 插画一致性测试（纯 Node，无需浏览器）
 npm run verify              # 三态冒烟、画布非黑、W/D 方向断言、零控制台报错（需先 npm run build）
 npm run verify:full         # 全流程浏览器 E2E：36 项真实 UI/六态/任务/Verbs/终端/DIY/百科/缩放断言与多状态截图
 ```
@@ -76,6 +81,7 @@ npm run deploy:pages -- --no-build  # 跳过构建，直接发布当前已有的
 ## 主要系统与关键技术
 
 - **双层渲染解耦**：Three.js WebGL（ACES Tone Mapping、PMREM 环境反射、InstancedMesh 池化数据块/特效/队列柱、合并顶点色硬件几何、CanvasTexture 速度档流光材质池）独立于 React 渲染循环；React HUD 通过 `useSyncExternalStore` 以约 5Hz 快照更新，离散操作立即刷新。
+- **精修 3D 硬件建模与材质**：金属外轮廓采用轻量 45° 倒角（44 三角形/件）捕捉锐利切边高光，配程序化拉丝金属与 PCB 微表面法线贴图；模型细化到多层 HBM 堆栈、差分铜色扇出走线、DIMM 内存颗粒与金手指、铜热管与散热鳍片、OSFP 屏蔽笼散热齿与光模块拉环、NVLink 背板连接器阵列；护套线缆采用圆截面 Tube 与柔和抗锯齿蓝图地网格。
 - **协议与队列仿真**：固定时间步推进的全双工双向通道、按优先级队列调度、IB 链路信用与 FCP 绝对额度概念、RoCE PFC XOFF/XON 反压与 ECN RED 标记、CNP/DCQCN 速率闭环、IB CCA FECN/BECN/CCTI 节流、PSN/重传与乱序 GBN 惩罚、NCCL Ring/Tree/NVLS/NVLSTree/SHARP/AlltoAll 依赖汇合与 `algbw/busbw/wireGB/s` 多口径指标。
 - **Verbs 分阶段状态机**：控制面慢路径与数据面快路径分离展示，精确覆盖 verbs 操作语义矩阵与错误码因果。
 - **CLI 终端**：仿真 `nvidia-smi topo -m`、`-p2p`、`lspci -tv/-vvv`、`ibstat`、`ibv_devinfo`、GID 表、`opensm`、`ibdiagnet`、`show pfc/ecn`、`ib_write_bw`、`nccl env`、`nccl-tests` 及 `set ...` 实时调参。
@@ -83,9 +89,9 @@ npm run deploy:pages -- --no-build  # 跳过构建，直接发布当前已有的
 
 ## 已验证的测试与性能基线
 
-- **协议与关卡单元测试**：`tests/protocol.spec.ts`（拓扑不变量、带宽精确公式、IB/RoCEv1/v2/CNP/PFC 字节布局、纯 Write 不耗 RQ、RNR 重试耗尽进 ERR 再恢复、错 rkey 访问权限错误）+ `tests/missions.spec.ts`（8 关全部“初始基线无法过关、参考解可拿星通关”，外加“关 PFC 取巧”和“无重排盲目喷洒”反取巧断言、状态机、DIY 撤销重做/存档/导入导出、CLI 与百科全部快捷命令）。共 **36/36 通过**。
+- **单元测试**：`tests/protocol.spec.ts`（拓扑不变量、带宽精确公式、IB/RoCEv1/v2/CNP/PFC 字节布局、纯 Write 不耗 RQ、RNR 重试耗尽进 ERR 再恢复、错 rkey 访问权限错误）+ `tests/missions.spec.ts`（8 关全部“初始基线无法过关、参考解可拿星通关”，外加“关 PFC 取巧”和“无重排盲目喷洒”反取巧断言、状态机、DIY 撤销重做/存档/导入导出、CLI 与百科全部快捷命令）+ `tests/encyclopedia.spec.ts`（25 篇章节结构、12 篇硬件图鉴覆盖全部 `DeviceKind`、`related` 零死链、零 ASCII 图、17 张 SVG 插画同时挂载全局 ID 唯一且引用完整）。共 **41/41 通过**。
 - **浏览器验证路径**：Playwright + Chromium，在真实 GPU **Intel Arc B390（ANGLE D3D11）** 上验证；官方 `verify-game.mjs` 与全流程 `verify-full.mjs` 均为 **0 控制台错误、0 未捕获异常、0 HTTP 404/5xx**。
-- **代表性性能**：标题实时场景约 37 draw calls / 5.3 万三角形；NVL72 72 卡全景约 28 draw calls / 18.3 万三角形；繁忙 Rail 集群 Ring 压测在 Intel Arc B390 上约 **144 FPS**、~33 draw calls / 5 万三角形；8 节点 64 卡集合通信下仿真内核单 tick CPU 均耗约 **1.2 ms**。同时支持 Low / Medium / High 画质降级。
+- **代表性性能**（精修模型后在 Intel Arc B390 上实测 High 画质）：标题实时场景约 38 draw calls / 12.2 万三角形；HGX 单机沙盒约 28 draw calls / 4.2 万三角形；NVL72 72 卡全景约 28 draw calls / 35.3 万三角形 / **144 FPS**；繁忙 Rail 集群 Ring 压测约 **144 FPS**、33 draw calls / 约 11.7 万三角形。同时支持 Low / Medium / High 画质降级。
 
 ## 建模边界与诚实说明
 

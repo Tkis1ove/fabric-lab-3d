@@ -26,7 +26,7 @@ const GAME_TERMINAL_COMMANDS: { cmd: string; desc: string }[] = [
   { cmd: 'show counters', desc: '查看综合端口与诊断计数器（PFC、ECN、丢包、重传等）' },
   { cmd: 'opensm', desc: '运行 Subnet Manager（OpenSM）扫描：分配 LID 并下发 LFT（等价快捷键 U）' },
   { cmd: 'ib_write_bw', desc: 'perftest RDMA Write 压测对照（按当前 GDR 策略与路径执行）' },
-  { cmd: 'ib_write_bw --use_cuda=0', desc: 'perftest 参数对照：引擎以 use_cuda=0 演示强制主机内存 staging 中转路径' },
+  { cmd: 'ib_write_bw --use_cuda=0', desc: 'perftest 参数对照：0 是 GPU 序号（选 0 号卡显存），不带 --use_cuda 才是主机内存缓冲' },
   { cmd: 'ib_read_bw', desc: 'perftest RDMA Read 压测（观察读方向在途配额与 RTT 限制）' },
   { cmd: 'nccl-tests', desc: '运行 NCCL 集合通信基准测试，查看 algbw / busbw 与协议耗时' },
   { cmd: 'nccl env', desc: '查看当前拓扑/policy 映射出的 NCCL 关键环境变量与算法配置' },
@@ -49,6 +49,7 @@ export const ENCYCLOPEDIA_SECTIONS: EncyclopediaSection[] = [
     title: '全局分层地图：四张网与三种平面',
     subtitle: '先分清数据走哪张网、谁做转发决策、谁在等最后一个字节',
     tags: ['Scale-up', 'Scale-out', '四张网', '控制面', '数据面', '同步依赖面'],
+    related: ['hw-gpu', 'hw-nic', 'nvlink', 'verbs'],
     blocks: [
       {
         heading: '为什么 AI 集群里同时存在“很多张网”',
@@ -56,22 +57,8 @@ export const ENCYCLOPEDIA_SECTIONS: EncyclopediaSection[] = [
           'PyTorch 里一句 `all_reduce` 看起来只有一个集合通信原语，落到硬件却跨越多个物理与逻辑层级：服务器内部的 NVLink/NVSwitch 负责 GPU 间高带宽内存语义互连，PCIe 负责 CPU/DRAM、GPU、NIC、NVMe 之间的通用 I/O 与 DMA，跨服务器的 InfiniBand 或 RoCE 负责把梯度/参数分片送出机箱，存储/前端以太网负责数据加载与 checkpoint，BMC 带外管理网负责开关机、固件与硬件遥测。',
           'Scale-up（纵向扩展）与 Scale-out（横向扩展）不是营销口号，而是延迟、带宽、一致性和故障域的分界线。H100 SXM 单方向 NVLink 端口理论带宽是 450 GB/s（双向合计 900 GB/s），而 400 Gb/s 的 IB/RoCE 网口单方向只有 50 GB/s 线速；GB200 NVL72 把 NVLink 域扩到机架 72 个 GPU，跨出机架进入计算以太网/IB 时仍会遇到约一个数量级的带宽悬崖。把紧耦合的 TP 组拆到不同 NVLink 域，就是把每层多次同步硬推到慢速 Scale-out 上。'
         ],
-        ascii: [
-          '                    ┌────────────── 带外管理：BMC / OOB（IPMI、Redfish、SSH）──────────────┐',
-          '                    │  独立故障域；数据面全挂时仍应能登录交换机/BMC 看遥测与隔离端口       │',
-          '                    └──────────────────────────────────────────────────────────────┘',
-          '',
-          ' 节点 A（1 个 NVLink 域 / HB 域）                         节点 B',
-          '  GPU0 ──NVLink──► NVSwitch ◄──NVLink── GPU1               GPU0 ──NVLink──► NVSwitch',
-          '  │PCIe（BAR1 DMA）           │PCIe                       │PCIe',
-          '  ▼                           ▼                           ▼',
-          ' NIC0 / CX7 ◄── IB / RoCE Leaf ──► IB / RoCE Spine ──► Leaf ──► NIC0 / CX7',
-          '  │                           │      Scale-out 计算后端网     │',
-          '  └── PCIe ── CPU/DRAM ── NIC 存储口 ──► 存储/前端以太网（NFS/并行文件系统/S3）',
-          '',
-          ' 机架级例外：GB200/GB300 NVL72、Rubin NVL72 用 NVLink Switch tray 把域扩到 72 GPU；',
-          ' 普通 HGX H100/B200 基板默认仍是本机 8 GPU 域，不要给普通 8 卡 H100 之间画跨机 NVLink。'
-        ].join('\n')
+        figure: 'concept-landscape',
+        caption: '图：AI 集群四张网分层地图——机内 NVLink/NVSwitch Scale-up 域、PCIe 主机 I/O 域、跨机 IB/RoCE Scale-out 后端网、存储前端网与顶部独立 BMC 带外管理网的关系。',
       },
       {
         heading: '四张网各自解决什么问题',
@@ -124,11 +111,1276 @@ export const ENCYCLOPEDIA_SECTIONS: EncyclopediaSection[] = [
     ]
   },
   {
+    id: 'hw-gpu',
+    category: '硬件图鉴',
+    title: 'GPU（SXM 模组与 PCIe 卡）',
+    subtitle: 'HBM 带宽墙、Tensor Core、NVLink 内存语义与 PCIe DMA 的两条硬件路线',
+    tags: ['GPU', 'HBM', '显存', 'SXM', 'PCIe 显卡', 'NVLink', '风扇'],
+    related: ['nvlink', 'pcie-perf', 'hw-nvswitch', 'hw-pcie-switch', 'nccl'],
+    blocks: [
+      {
+        heading: '速览：定位与典型参考量级',
+        specs: [
+          {
+            label: '核心算力',
+            value: 'SM + Tensor Core',
+            hint: '矩阵乘主力在 Tensor Core，SIMT 核做通用并行',
+          },
+          {
+            label: '显存带宽',
+            value: '~3.35 TB/s 级',
+            hint: 'H100 SXM HBM3 典型参考值，PCIe 版更低',
+          },
+          {
+            label: 'Scale-up 口',
+            value: '900 GB/s 双向',
+            hint: 'H100 SXM NVLink4 双向合计参考值',
+          },
+          {
+            label: '通用 I/O 口',
+            value: '63 GB/s 单向',
+            hint: 'PCIe Gen5 x16 128b/130b 编码后上界量级',
+          },
+        ],
+        paragraphs: [
+          '以上速率为数据中心旗舰 GPU 的公开典型参考量级（十进制，1 GB/s = 10⁹ B/s），用于建立「NVLink 比 PCIe 快一个量级、HBM 又比 NVLink 快数倍」的数量级直觉；具体机型（SXM vs PCIe、A100/H100/B200 等）与游戏内实际仿真能力，一律以设备检查器里的 PCIe Gen / NVLink Gen 与链路 `speedGbps` 参数为准。',
+        ],
+      },
+      {
+        figure: 'hw-gpu',
+        caption: '图：SXM 裸封装模组（中央 GPU Die + 6 颗 HBM + 加强框 + 青色 NVLink 灯）与 PCIe 插卡（散热罩、双风扇热管、挡板与金手指）结构对照。',
+        paragraphs: [
+          '在游戏 3D 场景里，GPU 有两种一眼可辨的形体。服务器形态为 SXM（或 NVL72 的 tray 托盘）时，机箱内左右排布的是裸封装模组：深绿/金属基板中央是黑色方形 GPU Die，上下各 3 颗银色小方块是 HBM 显存堆栈，外圈有金属加强框，两侧青色小灯代表 NVLink 链路。服务器为 PCIe 形态时，看到的则是竖插的长条 PCIe 插卡：金属散热外罩、双风扇与铝鳍片/铜热管，尾部有挡板接口，底部插槽处是金手指。',
+          '对照右侧插画记住一个关键辨识点：HGX 机型里 GPU 之间那片深青色的狭长交换卡是 NVSwitch，不是 GPU；GPU 本身不会直接长出网线口，跨机通信必须经过 PCIe 找到 HCA/网卡。点击 GPU 后右侧「检查」Tab 顶部会显示 `HBM xx GB · PCIe Genx · NVLink Geny` 的型号摘要。',
+        ],
+      },
+      {
+        heading: '1. 内部结构与关键部件',
+        bullets: [
+          '`GPU Die`（流处理器集群）：Die 上密布 SM（Streaming Multiprocessor），SM 内的 CUDA Core 负责通用浮点/整数运算，Tensor Core 专做矩阵乘加（HMMA/MMA），共享 L2 Cache 与 HBM 控制器承担数据供给。它决定了峰值 FLOPS 与 kernel 并发度：当算力远超数据供给速度时（如小 batch GEMM 或通信 kernel），瓶颈不在 Die 算力而在显存或互联带宽。',
+          '`HBM3 / HBM3e 显存堆栈`：6 颗银色堆栈通过硅中介层（CoWoS 等 2.5D 封装）以超宽位宽（H100 SXM 总线宽 5120-bit）贴近 Die，换来 TB/s 级带宽（H100 SXM HBM3 参考约 3.35 TB/s，HBM3e 版更高）。显存容量（如 80 GB / 141 GB 参考档）决定「权重 + KV Cache + 激活」能否驻留：容量不够就得靠 TP/FSDP 切分到多卡，从而把压力推给 NVLink 或跨机网络。游戏内 `HBM 利用率` 反映显存子系统繁忙程度，不等于显存已用容量。',
+          '`SXM 基板接口 vs PCIe 金手指`：SXM 模组通过底板高密板对板连接器把供电与多组 NVLink 高速差分对引出，直连机内 NVSwitch，因此能获得满血 NVLink 域带宽（H100 SXM 18 条 NVLink4 双向约 900 GB/s、单向约 450 GB/s）；PCIe 插卡形态靠金手指插在 PCIe 插槽上，供电受插槽与辅助供电线限制、散热受双风扇风冷上限约束，H100 PCIe 版的 NVLink 桥带宽参考仅约 600 GB/s 双向（且通常仅支持有限卡间桥接），主力机内通信常退回 PCIe。',
+          '`NVLink 内存语义 vs PCIe DMA 语义`：NVLink 让 GPU 线程可以像访问本地显存一样用 load/store/atomic 指令直接读写对端 GPU 显存（需先经 UVA `cudaDeviceEnablePeerAccess`、CUDA IPC 或 VMM `cuMemMap` 建立地址映射），硬件按地址把请求路由到对端 HBM；PCIe 则由 DMA 引擎发出 MRd（Memory Read）/ MWr（Memory Write）TLP，以 BDF 标识请求方、以 BAR1 窗口地址寻址目标显存。两者都能搬显存数据，但指令路径、地址映射、包格式与流控信用体系完全不同。',
+          '`IOMMU / ATS 在 DMA 路径上的位置`：当 GPU 或第三方设备（如 HCA）跨 PCIe 做 P2P DMA 访问 BAR1 时，TLP 携带的是总线地址（IOVA/PCI 总线地址）。若 IOMMU 处于严格翻译模式，地址要经过 IOMMU 页表转换（配合 IOTLB 缓存）；设备支持 ATS（Address Translation Services）时可先向 IOMMU 请求翻译并缓存在设备端 ATC 中，后续发出带 `AT=Translated` 标记的 TLP，避免每个包都卡在集中查表。这也是 GDR 对 `iommu=pt`（1:1 透传）或关闭翻译有强依赖、虚拟机里又必须配合 ATS 的原因。',
+          '`游戏内的 SM 占用与 HBM 利用率指标`：右侧检查器选中 GPU 时可见 `SM 占用 / HBM 利用率`（对应 `smBusyPct` / `hbmUtilPct`）。在传统 NCCL kernel 模式下，通信本身是一段跑在 GPU SM 上的 CUDA kernel，线程执行 load/store、加法归约与轮询 flag，会占用 SM 与 HBM 带宽——消息越小或协议 flag 越重（如 LL），单位字节吃掉的 SM 越多；大消息 Simple 协议与部分 Copy Engine（CE）路径则把 SM 占用压得更低，让计算 kernel 少受干扰。',
+        ],
+      },
+      {
+        heading: '2. 数据面与控制面：数据如何流过它',
+        paragraphs: [
+          '以一次跨机 GPUDirect RDMA Write 为例，看数据如何从这块 GPU 出发：发送端 GPU 的 SM（或 NCCL 通信线程）先把梯度分片写进本机 HBM 的发送缓冲区并更新同步标志 → 本地 HCA 发起 PCIe Non-Posted 请求 `MRd` 经 PCIe Switch（若 PIX/PXB 直达则不碰 CPU DRAM） → GPU 的 PCIe 控制器从 HBM 取出数据，按 `MPS` 切成多个 `CplD` 返回给 HCA → HCA 完成协议封装后经 OSFP 光模块送进 IB/RoCE 网络 → 对端 HCA 收包后向对端 GPU 的 BAR1 发出 Posted `MWr` → 对端 GPU 把数据写入目标 HBM 地址。在这条链路上，GPU 侧「数据面每包都做的高速硬件动作」是 PCIe 控制器响应 MRd / 接收 MWr 以及 HBM 读写；若两端 GPU 都在同一个 NVLink 域内，则把 PCIe 段换成「GPU 线程发出 NVLink load/store 请求 → NVSwitch crossbar 交换 → 对端 HBM 响应」，完全绕开 PCIe 树。',
+          '与数据面相对的是慢速但决定性的「控制面建表与映射」：开机时 BIOS/OS 枚举 PCIe、给 GPU 分配 BDF 与 BAR1 窗口、训练链路速率宽度（LnkSta）；IOMMU 驱动配置 IOVA 映射与 ATS；CUDA 运行时在首次 P2P 前建立对端显存地址映射（UVA peer access / IPC handle）；HCA 侧执行 `ibv_reg_mr` 锁定内存页并写 MTT 页表、把 QP 推进到 RTS；NCCL 在建通信子时探测 `NV#` / `PIX` / `PXB` / `SYS` 距离决定拓扑环。一旦这些控制面动作完成，稳态传输的 payload 流动不再需要 CPU 逐包插手——但若 ACS 重定向或 IOMMU 翻译把 P2P 挡回 Root Complex，数据面路径就会在运行期被改写，吞吐立刻跳水。',
+        ],
+      },
+      {
+        heading: '3. 在游戏里如何观察与动手实验',
+        bullets: [
+          '外观与机内布局对照：点顶栏「预设」打开「拓扑预设与参数化生成器」，分别选「HGX H100 单机解剖」与「PCIe 双路迷宫」点「载入此预设到沙盒」。选中任意 GPU 按 `F` 聚焦，点右侧「检查」Tab 的「进入机箱解剖」；再打开顶栏「图层」，切换关闭/开启「机箱顶盖」（提示即「隐藏顶盖可看清服务器内部 PCIe/NVSwitch」）与「机内组件」，对比裸封装 6 颗银色 HBM 模组与带双风扇/金手指的 PCIe 卡。',
+          'NVLink 掩盖效应实验：在 SXM 拓扑左侧「流量」Tab 点「本机 P2P 测试」，再按反引号键（Esc 键下方）打开终端依次执行 `nvidia-smi topo -m` 与 `nvidia-smi topo -mp`。观察 `-m` 里显示的 `NV#`（NVLink 优先路径）在 `-mp`（纯 PCIe 视角）下变成什么代号；点选一条飞行数据块并点右侧「协议栈」里的「镜头跟随此数据块」，看它走的是青色 NVLink 光路还是琥珀色 PCIe。',
+          'P2P 门禁三件套（IOMMU / ACS / RC）实操：用 PCIe 多卡拓扑在「流量」→「高级机内门禁（IOMMU / ACS / VM）」里先把 `ACS P2P Request Redirect` 打开并观察「本机 P2P 测试」路径从直转变绕；再切换 `IOMMU 模式` 为 `translated`（对比打开「NIC ATS 地址翻译缓存」前后的差别）和 `pt`。终端同步跑 `set acs on` / `set acs off` 与 `lspci -vvv`，看 `ACSCtl` 的 `ReqRedir` 与 `LnkSta`。',
+          'SM 占用与协议档位 A/B：左侧「流量」→「NCCL 集合通信」保持算法 `Ring` 与消息 `64M`，分别切 `NCCL 协议档位` 为 `LL`、`LL128`、`Simple` 各点一次「启动集合通信」，记录下方 `SM 占用` 与选中 GPU 检查器的 `SM 占用 / HBM 利用率`；随后在有 NVSwitch 的拓扑勾选「NVLS 硬件卸载」、算法选 `NVLS` 再测，对比 `busbw` 与「线速 wire」的分离。',
+          '显存驻留与 HBM 路径压测：终端先跑 `ib_write_bw --use_cuda=0`（指定 CUDA 0 号 GPU 显存作为缓冲；注意 `0` 是设备序号不是布尔 false），再跑不带 `--use_cuda` 的 `ib_write_bw`（使用主机 DRAM 缓冲），以及沙盒专用对照 `ib_write_bw --use_cuda=0 --no-gdr`（强制模拟回退主机内存 bounce）。配合底部「有效 Goodput」与事件流提示观察三次结果差异，测完点「停止全部流量」或按 `Space` 暂停观察定格拓扑。',
+        ],
+      },
+      {
+        callout: {
+          tone: 'amber',
+          title: '误区：GPU 之间有 NVLink 或写着「P2P OK」，就等于通信一定不碰 CPU 内存',
+          text: '错在把「硬件能力矩阵」当成「实际数据面路径」。`nvidia-smi topo -p2p r/w` 只回答能力层面是否支持 P2P，ACS `ReqRedir` 重定向、跨 Root Complex 路由限制、IOMMU `translated` 模式未开 ATS、以及 NCCL/应用自身的 SHM 回退策略，都可能让真实 payload 改走主机 DRAM staging。同样，SXM 模组侧面的青色灯或 HBM 高利用率也不等于跨机网络没有瓶颈——跨机出口带宽往往只有机内 NVLink 的十分之一左右。',
+        },
+        bullets: [
+          '常见误判 ①：只看 `nvidia-smi topo -m` 里的 `NV#` 就以为 GDR 跨机也走 NVLink——出了本机 NVLink 域，跨机流量仍必须落到 PCIe 上的 HCA。',
+          '常见误判 ②：把 HBM「容量占满」与「带宽打满」混为一谈——权重常驻显存会让占用率很高，但通信时真正决定快慢的是 HBM 带宽与 NVLink/PCIe 供给速率。',
+          '常见误判 ③：把 PCIe Gen5 x16 的「128 GB/s」当单向——128 GB/s 是双向合计宣传口径，单向编码后上界约 63 GB/s，再扣 TLP 头与 MPS 切片后更低。',
+        ],
+      },
+    ],
+    sources: [
+      {
+        label: 'NVIDIA NVLink 官方规格页',
+        url: 'https://www.nvidia.com/en-us/data-center/nvlink/',
+        note: '查看 NVLink4/5 各代链路数与单双向带宽口径',
+      },
+      {
+        label: 'NVIDIA 官方文档门户（CUDA / HGX / Hopper 架构文档入口）',
+        url: 'https://docs.nvidia.com/',
+        note: '检索关键词：CUDA Programming Guide Multi-GPU Systems、H100 Tensor Core GPU、HBM3、ATS',
+      },
+      {
+        label: 'PCI-SIG 官方规范入口',
+        url: 'https://pcisig.com/specifications',
+        note: 'PCI Express Base Specification：BAR、TLP、ATS 与 IOMMU 相关定义',
+      },
+    ],
+  },
+  {
+    id: 'hw-cpu',
+    category: '硬件图鉴',
+    title: 'CPU、NUMA 与内存子系统',
+    subtitle: 'LGA 插槽、DDR5 通道、Root Complex、UPI 跨路互联与 IOMMU 门禁',
+    tags: ['CPU', 'NUMA', '内存', 'DDR5', 'Root Complex', 'UPI', 'IOMMU'],
+    related: ['pcie-arch', 'pcie-perf', 'hw-pcie-switch', 'hw-storage'],
+    blocks: [
+      {
+        heading: '速览：定位与典型参考量级',
+        specs: [
+          {
+            label: '核心角色',
+            value: 'PCIe Root Complex',
+            hint: '服务器 PCIe 树的根，兼管内存与系统调度',
+          },
+          {
+            label: '内存通道',
+            value: '8 通道 DDR5 级',
+            hint: '双路平台每路 8 通道参考量级（以机型为准）',
+          },
+          {
+            label: '跨路互联',
+            value: 'UPI / xGMI（SMP）',
+            hint: 'Socket 间缓存一致性与远端访存通道',
+          },
+          {
+            label: '跨 NUMA 代号',
+            value: 'SYS（慢路径）',
+            hint: 'nvidia-smi topo 跨 socket 标记',
+          },
+        ],
+        paragraphs: [
+          '在 AI 训练服务器里，CPU 最重要的职责不是「帮 GPU 算矩阵」（CPU 算力相对 GPU 微不足道），而是充当 PCIe 树的根（Root Complex）、管理内存映射与 IOMMU 地址翻译、发起配置与门铃 MMIO，并通过 UPI/xGMI 把两颗 CPU Socket 缝合成一个双路 NUMA 系统。通道数与互联规格为服务器典型参考量级，游戏内数值以链路与策略参数为准。',
+        ],
+      },
+      {
+        figure: 'hw-cpu',
+        caption: '图：LGA 插槽与金属 IHS 顶盖、四角锁扣机构，以及左右两侧各 4 条竖立的 DDR5 DIMM 内存插槽与下方 PCIe Root Port 引出示意。',
+        paragraphs: [
+          '把顶栏「图层」里的「机箱顶盖」关掉后，在每块服务器主板上最显眼的金属方块就是 CPU：方形金属顶盖（IHS，Integrated Heat Spreader）压在 LGA 插槽内，四周能看到插槽边框与锁扣压杆；它的左右两侧各排着 4 条竖立的细长条，那就是 DDR5 内存条（DIMM）。双路服务器里通常有上下/左右两组这样的「CPU + 8 内存条」组合，各自就是一个 NUMA 节点。',
+          '连接两颗 CPU 之间、标为浅蓝色（`SEM.smp = #7dd3fc`）的粗链路就是 SMP 互联（UPI / xGMI），它不是 PCIe 总线！而从 CPU 向下连到 PCIe Switch、NIC 或直连 GPU 的琥珀色线路，才是从 Root Complex 发出的 PCIe 链路。点选 CPU 后右侧「检查」Tab 顶部的标签会写明 `NUMA 0` 或 `NUMA 1` 以及型号。',
+        ],
+      },
+      {
+        heading: '1. 内部结构与关键部件',
+        bullets: [
+          '`CPU Core、缓存层级与内存控制器`：Core 内嵌 L1/L2 私有缓存，多核共享大容量 LLC（L3 Cache）并通过片内 Mesh/Ring 总线连接内存控制器（IMC）。内存控制器决定该 Socket 能插多少通道、支持什么 DDR5 速率；CPU 访问「挂在本地 IMC 上的内存」是 NUMA local 访问，延迟最低；访问挂在另一颗 CPU 上的内存则要走跨 Socket 互联，延迟与带宽都要打折扣。',
+          '`LGA 封装与 IHS 金属顶盖`：LGA（Land Grid Array）指 CPU 底部是平整金属触点阵列、针脚在主板插槽内（与早期 PGA 针脚在 CPU 上相反）；安装时锁扣杆压紧插槽扣具，使上千个触点与主板焊盘可靠接触。IHS 是焊接或涂在 Die 上方的镀镍铜盖，作用是把点热源热量摊平传给散热器并保护脆弱硅片——IHS 本身不参与电气功能，但接触不良会导致过热降频，间接拖慢 CPU proxy 处理 doorbell/CQ 的速度。',
+          '`DDR5 DIMM 通道与带宽账`：图中左右各 4 条竖立的内存条对应多通道内存控制器（典型双路服务器每路 8 通道参考量级，每通道 64-bit 数据位宽，DDR5 条内还拆成两个 32-bit 子通道提升并发效率）。理论内存带宽 ≈ `通道数 × 每通道位宽 / 8 × 有效传输速率`：通道插不满（例如 8 通道只插 2 条）会让主机内存带宽直接腰斩，NCCL Host Staging、Pinned Memory DMA 与存储读写都会因此受害。内存条属于易失性 DRAM，断电即失，且设备 DMA 访问它必须使用锁页（Pinned）物理页。',
+          '`PCIe Root Complex（RC）与 Root Port（RP）`：RC 是 CPU 内部连接内存控制器与 PCIe 子系统的硬件枢纽，每个 Root Port 在软件眼里表现为一个 PCI-to-PCI Host Bridge，其下构成一个独立的 PCIe 层级域（Hierarchy Domain）。同一 PCIe Switch 下的 P2P 最理想（PIX，不经过 RC）；但若 P2P 流量走到 Root Port（跨 RP 或同 RP 回折），规范并不保证 RC 一定支持转发——这取决于 CPU/芯片组实现（游戏内对应「Root Complex 支持 P2P」开关 `rcP2pSupported`）。',
+          '`UPI / xGMI 跨 Socket 互联与 NUMA`：两颗 CPU 之间通过 UPI（Intel Ultra Path Interconnect，早期为 QPI）或 xGMI / Infinity Fabric（AMD）相连，维护跨 Socket 的缓存一致性并承载远端内存/远端 PCIe 访问。在游戏拓扑里这条链路介质是 `smp`（只允许 CPU↔CPU 连接）。一旦 GPU0（NUMA 0）要和挂在 CPU1 下的 NIC1 做 DMA，流量就得穿越 UPI/xGMI，对应 `nvidia-smi topo -m` 里的 `SYS` 标记：不仅延迟显著增加，还会和其他跨 socket 内存流量争抢 UPI 带宽。',
+          '`IOMMU 三档模式与 Pinned Memory`：IOMMU（Intel VT-d / AMD-Vi）位于 RC/Host Bridge 数据通路上，把设备发出的 DMA 总线地址（IOVA）翻译为物理地址（PA）并做权限隔离。`off` 表示关闭 IOMMU，设备直接用物理地址寻址；`pt`（Passthrough）让 IOMMU 硬件处于 1:1 恒等映射透传，几乎无额外查表开销；`translated` 则启用真正的多级页表翻译，DMA 需查 IOTLB/页表，TLB miss 时延迟陡增，且在裸金属非 1:1 映射下常直接阻断 PCIe P2P / GDR（虚拟机 VFIO 直通场景则靠 ATS 缓解）。Pinned Memory（锁页内存）是操作系统承诺「绝不换出到磁盘」的物理内存页，HCA/GPU DMA 前必须注册锁定，否则 DMA 中途页面被换走就会造成数据损坏。',
+        ],
+      },
+      {
+        heading: '2. 数据面与控制面：数据如何流过它',
+        paragraphs: [
+          '沿着两条路径看 CPU/NUMA 如何左右性能。路径 A（理想的本机 PCIe P2P）：`GPU0 → PCIe Switch → NIC0`，数据面只经过 Switch 内部 crossbar，Root Complex 完全不碰 payload，CPU Core 只需事先把 QP 建好并写一次 doorbell。路径 B（跨 NUMA 或 GDR 被禁时的 staging）：`GPU0 → PCIe Switch → RC0 →（跨 UPI/xGMI SMP 链路）→ RC1 / DRAM1 → 再经 PCIe 读出 → NIC1`——同一份 payload 在主机内存里被反复读写，消耗 DDR5 带宽并占用 UPI 链路；若使用的是远端 NUMA 内存页，内存控制器还要跨 socket 转发一致性请求。在这条慢路径里，数据面每包/每块都要做的硬件动作变成了 RC 的地址译码、跨 UPI 的一致性包封装与 DDR 控制器调度，而不是单纯的线速转发。',
+          '控制面在 CPU 上干得最多、也最「隐形」：BIOS 在开机枚举 PCIe 树、给每个 Root Port / Bridge 写入 Bus Number、分配 BAR 地址窗口并设置 `MPS`；OS 决定内存页的 NUMA 分配策略（first-touch 优先落本地 DRAM）并建立 IOMMU 页表；RDMA 驱动通过内核命令通道创建 QP/CQ、注册 MR 并把页表写入 HCA 的 MTT；NCCL 的 CPU proxy 线程负责向 HCA 写 WQE、敲 doorbell、poll CQ 与同步通知。这些动作都发生在毫秒到微秒级，但只要某一步把内存页分配到了错误的 NUMA 节点、或把 IOMMU 配成非 1:1 翻译，数据面就会被永久推向慢速硬件路径。',
+        ],
+      },
+      {
+        heading: '3. 在游戏里如何观察与动手实验',
+        bullets: [
+          '双路 NUMA 与内存条观察：顶栏「预设」载入「PCIe 双路迷宫」，在顶栏「图层」关闭「机箱顶盖」、开启「设备标签」；点选两颗 CPU 分别看「检查」Tab 上的 `NUMA 0` / `NUMA 1` 标签，再点两颗 CPU 之间标 `smp` 的浅蓝链路，看右侧的 `标称速率 × health` 与双向利用率。',
+          '`nvidia-smi topo` 里的 SYS 现形记：在同一双路机内找到分属两颗 CPU 的两块 GPU，左侧「流量」→「点对点压测 / 报文发送」选好这对 SRC/DST 点「RDMA Write 压测」。终端执行 `nvidia-smi topo -m` 与 `nvidia-smi topo -mp`，找到这对 GPU 交叉格中的 `SYS`；再打开右侧「协议栈」→「手动组包实验台」选「PCIe TLP 对比」对照 TLP 结构。',
+          'Root Complex P2P 门禁开关：选中「高级机内门禁」里的 `Root Complex 支持 P2P`（`rcP2pSupported`），在关闭与开启两种状态下各发起一次跨 Root Port 的本机 P2P 测试（可点「检查」Tab 底部的 `本机 P2P 测试` 或选好端点后点「RDMA Write 压测」），观察事件流里路径解释从直转/回折变为 `Host DRAM 中转（staging/SHM）` 的提示。',
+          'IOMMU 三档 × ATS 联动实验：终端依次执行 `set iommu off`、`set iommu pt`、`set iommu translated`（或在「流量」→「高级机内门禁」下拉切换 `IOMMU 模式`），每改一次重跑一次「跨机 GDR 测试」。在 `translated` 下先不开再打开「NIC ATS 地址翻译缓存」对比 GDR 恢复情况，并用 `set acs on` / `set acs off` 观察上层门禁叠加时的路径变化。',
+          'NUMA 标签与 CPU 故障注入：选中一颗 CPU，在右侧「检查」Tab 底部「故障注入实验室」点「禁用该设备」，观察挂在它下面的 PCIe 子树/链路报错与流量中断（或点「下联/上联降速 50%」看带宽折减）；实验后点「恢复启用设备」并在键盘按 `Ctrl+Z` 撤销此前的误改策略、`Ctrl+Y` 重做。',
+        ],
+      },
+      {
+        callout: {
+          tone: 'red',
+          title: '误区：「开了 IOMMU 就等于开了虚拟化」或「同一台服务器内就算同一个 NUMA」',
+          text: 'IOMMU 只是内存地址翻译与 DMA 隔离硬件，裸金属上也会开启它；「虚拟机 VFIO 直通」（`policy.virtualMachine`）是另一层运行模式——VM 内的 GPA（客户机物理地址）还要经 IOMMU 二级页表翻译成宿主机 PA。另一个高频错误是看到两台 GPU 在同一个机箱里就默认它们同 NUMA：双路主板有两套独立 RC 与 DDR 控制器，跨 Socket 访问要走 UPI/xGMI（`SYS`），IOMMU `translated` 与非 1:1 映射在裸金属下还可能让本来直连的 P2P 直接失效。',
+        },
+        bullets: [
+          '常见误判 ①：把 `off`（关 IOMMU）当成生产环境通用解——虚拟机多租户场景关闭 IOMMU 会破坏内存隔离安全，正确姿势是 VFIO 开启 IOMMU 并配合 NIC ATS。',
+          '常见误判 ②：以为 Pinned Memory 只是「把内存锁住不让别人用」——它的核心是锁定物理页不被 OS 换页/迁移，使设备 DMA 的物理地址在传输期间恒定有效。',
+          '常见误判 ③：看到 CPU 利用率高就以为网络慢是 CPU 算力不够——RDMA kernel bypass 下 CPU 只处理少量 proxy/控制任务，高占用常来自 TCP Socket 对照流的拷贝与中断，或轮询线程忙等。',
+        ],
+      },
+    ],
+    sources: [
+      {
+        label: 'Linux 内核官方文档门户',
+        url: 'https://www.kernel.org/doc/html/latest/',
+        note: '检索关键词：DMA API、IOMMU、VFIO、pci p2pdma、NUMA memory policy',
+      },
+      {
+        label: 'PCI-SIG 官方规范入口',
+        url: 'https://pcisig.com/specifications',
+        note: 'PCI Express Base Specification：Root Complex、Hierarchy Domain 与 ACS',
+      },
+      {
+        label: 'NVIDIA GPUDirect RDMA 官方文档',
+        url: 'https://docs.nvidia.com/gpudirect/',
+        note: '查找 GPUDirect RDMA 文档：IOMMU passthrough（iommu=pt）要求与 NUMA 亲和性建议',
+      },
+    ],
+  },
+  {
+    id: 'hw-pcie-switch',
+    category: '硬件图鉴',
+    title: 'PCIe Switch（PCIe 交换芯片）',
+    subtitle: 'USP/DSP 虚拟桥、TLP 路由、PIX/PXB 与 ACS ReqRedir 重定向陷阱',
+    tags: ['PCIe Switch', '交换芯片', 'USP', 'DSP', 'ACS', 'PIX', 'MPS'],
+    related: ['pcie-arch', 'pcie-perf', 'hw-cpu', 'hw-gpu', 'ops'],
+    blocks: [
+      {
+        heading: '速览：定位与典型参考量级',
+        specs: [
+          {
+            label: '桥接结构',
+            value: '1 USP + N DSP',
+            hint: '每个端口在配置空间表现为 Type 1 虚拟桥',
+          },
+          {
+            label: '最佳 P2P',
+            value: 'PIX 同片直转',
+            hint: '只跨一台 Switch，不走上联口与 Root Port',
+          },
+          {
+            label: '重定向杀手',
+            value: 'ACS ReqRedir',
+            hint: '开启后同 Switch P2P 被强推回 RC',
+          },
+          {
+            label: '载荷参考上界',
+            value: '~57.6 GB/s 载荷',
+            hint: 'MPS=256B 无 ECRC 参考载荷上界，非裸线速',
+          },
+        ],
+        paragraphs: [
+          'PCIe Switch 扩展了单颗 CPU Root Port 能连接的 GPU/NVMe/NIC 数量，并让挂在它下面的端点有机会在本地完成 P2P 而不惊动主机内存。载荷上界按 Gen5 x16（编码效率 128/130）在 MPS=256B 下估算约 `256/(16+256+8) ≈ 91.43%`，再乘 63.02 GB/s 得约 57.6 GB/s；实际仿真速率以链路 `mpsBytes` 与 `pcieGen` 为准。',
+        ],
+      },
+      {
+        figure: 'hw-pcie-switch',
+        caption: '图：PCIe Switch 子卡与中央交换 ASIC（镍色封装盖），四周琥珀色差分对扇出走线连接 USP 上联口与各 DSP 下游插槽（GPU / HCA / NVMe）。',
+        paragraphs: [
+          '在 3D 机箱内部，PCIe Switch 常呈现为绿色 PCB 子卡或板载交换芯片模组：中央有一颗镍色方形金属封装盖（下面压着交换 ASIC），四周是四向铜色扇出的高速差分走线，点缀琥珀色细节，附近能看到连向 GPU、NIC 的琥珀色 PCIe 线缆。它不像 NVSwitch 那样接 NVLink，也不像 CPU 那样带着 8 条内存条——它的「触角」全是 PCIe 差分对。',
+          '点选一台 PCIe Switch 后，右侧「检查」Tab 的角色说明会直接写着 `PCIe Switch（逻辑上 1 个 USP + 多个虚拟 PCI-to-PCI 桥 DSP）`。你可以把光标移到它周围的「端口与连接」列表：朝 CPU/Root Complex 方向的那条是 USP 上联，其余朝 GPU/HCA/NVMe 的链路挂在它的 DSP 下。',
+        ],
+      },
+      {
+        heading: '1. 内部结构与关键部件',
+        bullets: [
+          '`Upstream Port（USP）与 Downstream Port（DSP）`：USP 朝向 Root Complex（上游），一台普通 Switch 有 1 个 USP；DSP 朝向 Endpoint（如 GPU、NIC、NVMe）或下一级 Switch，可以有十几个到几十个。配置软件枚举时看到的不是「一个交换芯片设备」，而是 `1 个 USP 桥 + 每个 DSP 一个 Type 1 PCI-to-PCI Bridge`——所以 `lspci -tv` 里会看到一串嵌套的桥方括号，每个桥有自己的 Bus/Device 编号与窗口寄存器。',
+          '`内部 Crossbar 与端口转发队列`：Switch ASIC 内部是端口间交叉开关（Crossbar）加输入/输出缓冲队列。当 GPU0 向 GPU1 发 TLP 时，入端口按 TLP 类型与目的查内部路由表，直接把包转发到目的 DSP，**不需要先送到 USP 再回来**；但如果 4 个 DSP 同时向同一个目的 DSP 发送，出口带宽收敛会让内部队列积压。Switch 只做转发，不能把一个大 TLP 拆小（拆包只可能由源 Requester 按 MPS 或 RC 跨域转发时执行）。',
+          '`Bus 号与两种 TLP 路由方式`：PCIe 路由分两套逻辑——**地址路由（Address Routing）**用于 Memory Read/Write TLP，每个桥配置空间里有 `Memory Base / Memory Limit` 窗口寄存器，入站 TLP 地址落在本桥下某 DSP 的窗口内就往该 DSP 转（CPU/其他设备访问 GPU BAR1 就靠这个）；**ID 路由（ID Routing）**用于 Configuration TLP 和 Completion（Cpl/CplD），按目的 `Bus:Device.Function`（BDF）比对桥的 `Secondary / Subordinate Bus Number` 区间决定转发方向——所以 NIC 读 GPU 后，GPU 回的 CplD 是凭 Requester ID（NIC 的 BDF）沿 ID 路由回到 NIC 的。',
+          '`PIX / PXB / PHB：三种 PCIe 拓扑距离`：同为「没走 NVLink」，距离差一级性能差一截。**PIX** 表示两端只跨 1 台 PCIe Switch，不经 USP 上联与 Root Port，是最理想的 PCIe P2P；**PXB** 表示跨多台 PCIe Switch 但没跨 Host Bridge（同一 Root Complex 层级域内），可能走上联链路带宽；**PHB** 表示路径穿过 PCIe Host Bridge（Root Port 一侧），是否支持跨桥 P2P 取决于 RC 实现。下面用一条从本机 NIC 到本机 GPU 的 TLP 旅程对比这几种走法。',
+          '`ACS 与 ACSCtl 各位的区别（排障头号大坑）`：Access Control Services（ACS）是一组端口能力/控制位。**SrcValid（Source Validation，bit0）只是校验上游发来的 TLP 源 Bus 号是否合法**，**ReqRedir（P2P Request Redirect，bit2）才是把下游口收到的 P2P 请求强制重定向回上游 RC** 的开关（另有 `CmpltRedir` bit3 重定向完成包）。当 `ReqRedir+` 生效时，原本 PIX 直转的 `GPU0 → NIC0` 被硬件强制推上 USP 到 Root Complex「转一圈再回来」（U 形绕路），直接吞掉 Root Port 带宽并把延迟翻倍。虚拟化平台开 ACS 是为了安全隔离，但在裸金属训练机上乱开就会误伤 P2P。',
+          '`MPS / MRRS 决定包切多碎`：`MPS`（Max Payload Size，`DevCtl: MaxPayload`）限制带数据 TLP（如 MWr、CplD）单包最大 payload；`MRRS`（Max Read Request Size，`MaxReadReq`）限制 NIC/GPU 单个 MRd 一次请求多少字节（MPS 并不限制 MRd 长度）。MPS 只有 128B 时，同样搬 1 MB 数据要发 8192 个带数据 TLP 而不是 256B 下的 4096 个，头开销占比从约 8.6% 涨到 13.5%，有效带宽显著缩水。查配置要看 `DevCtl` 实际生效值，不能只看 `DevCap` 能力值。',
+        ],
+      },
+      {
+        heading: '2. 数据面与控制面：数据如何流过它',
+        paragraphs: [
+          '跟一条本机 NIC 从 GPU 搬数据的旅程走一遍：NIC 要做 RDMA Write，其 DMA 引擎生成一条 Memory Read TLP（`MRd`，Length 按 MRRS 切片，payload=0），从连接 NIC 的 DSP 进入 PCIe Switch → Switch 入端口做 ACS 检查（若无 `ReqRedir`）→ 按 GPU BAR1 地址窗口把 MRd 从连着 GPU 的 DSP 送出 → GPU 收到 MRd，从 HBM 读数据并按 MPS/RCB 切出若干 `CplD` → `CplD` 带着目的 `Requester ID = NIC 的 BDF` 进入 Switch，这次改走 **ID 路由** 直接从 NIC 所在 DSP 送出 → NIC 收齐 CplD 把显存数据交给网络发送引擎。整条旅程里 Switch 每包都在做的高速数据面动作只有三件：ACS/路由匹配、Crossbar 转发、逐跳链路层 ACK/信用记账（TLP 的 LCRC/Seq 在 Switch 出口链路上重新生成，信用则按端口逐跳释放）；没有任何 CPU 内存拷贝。',
+          '再看数据面被改写与慢速控制面的对照：如果开启 ACS `ReqRedir`，上面第 2 步的 MRd 会被 Switch 改从 USP 上行发到 Root Complex，RC 若支持 P2P 再把它从同一个 USP 发回来——多走了两趟上联链路；若 RC 不支持跨桥 P2P 或 IOMMU `translated` 拦截，驱动干脆在控制面建流时把路径规划成 `GPU → CPU DRAM staging → NIC` 的两段 DMA。控制面的动作则是慢速建表：BIOS/OS 扫描枚举给每台桥的 Secondary/Subordinate Bus 号、Memory Base/Limit 与 BAR 赋值、配置 `MPS` 与 ACS 控制位；驱动加载时配置 IOMMU 页表与 `p2pdma` 白名单判定。这些寄存器一旦写好，稳态转发全由 Switch 硬件在几十到几百纳秒内完成。',
+        ],
+      },
+      {
+        heading: '3. 在游戏里如何观察与动手实验',
+        bullets: [
+          'PIX 与 ReqRedir U 形绕路对照（第 1 关核心）：在第 1 关「第一关：被绕远的机内直连」（`m1-pcie-p2p`）或自建 PCIe 拓扑中，点选本机一对 GPU/ NIC 按 `F` 聚焦，点「本机 P2P 测试」；然后在「流量」→「高级机内门禁」打开 `ACS P2P Request Redirect`（或终端 `set acs on`），重跑测试，看 3D 路径是否从 Switch 内部直达变成上绕 CPU/RC 方向，底部「有效 Goodput」显著下降；再 `set acs off` 并点 `Ctrl+Z` 对比撤销/重做效果。',
+          '用 lspci 认准 ReqRedir 而非 SrcValid：按反引号键（Esc 键下方）打开仿真终端执行 `lspci -tv` 画出桥树，再执行 `lspci -vvv` 查看 `LnkSta`（当前协商速率/宽度，低于 `LnkCap` 说明掉速）、`DevCtl` 的 `MaxPayload / MaxReadReq` 以及 `ACSCtl` 行里的 `ReqRedir+` 与 `SrcValid+`；配合切换「高级机内门禁」的 ACS 开关再跑一次 `lspci -vvv` 看哪个位真的变了。',
+          '拓扑距离代号四连看：在「双路迷宫」拓扑下终端依次跑 `nvidia-smi topo -mp`、`nvidia-smi topo -p2p r`、`nvidia-smi topo -p2p w`。选中同 Switch 下的两块 GPU（若 PCIe 卡无 NVLink）看 `PIX`，选跨 Switch 不跨 RP 的看 `PXB`，再对比跨 Socket 的 `SYS`；右侧选中 GPU 时「检查」Tab 里还会直接显示该设备对应的 `nvidia-smi topo` 行（`pcieTopoRow`）。',
+          'PCIe 理论带宽拆解读数：点击 PCIe Switch 下方连着 GPU 的那条琥珀色 `pcie` 链路（或在 Switch「端口与连接」里点击一条链路），右侧切到链路检查视图，阅读底部的「PCIe 理论带宽拆解」卡片：`Raw 原始信号 → 编码后线侧 → 组包理论载荷上界 → 实际估算单向` 四级递减数字与公式说明，理解 MPS 切片与编码开销。',
+          'Fail-slow 慢链如何拖垮 P2P：选中 PCIe Switch，在「故障注入实验室」点「下联/上联降速 50%」，或点「链路断开」再点「恢复该链路 / 全部连接」；用顶栏「图层」开启「队列柱」与热力图「链路利用率」，看剩余健康上联是否出现排队热点。',
+        ],
+      },
+      {
+        callout: {
+          tone: 'amber',
+          title: '误区：看到 `ACSCtl` 里 `SrcValid+` 就以为「ACS 已开启重定向、P2P 被挡了」',
+          text: '`SrcValid` 只是源 Bus 号合法性检查，它不会把同 Switch 的 P2P 流量推向 Root Complex；真正造成 U 形绕路的是 `ReqRedir+`（以及 `CmpltRedir+`）。反过来，即便 `ReqRedir-`（关重定向），若路径本身跨了两个 Root Port（PHB/NODE/SYS）且 RC 不支持 P2P 转发，P2P 依然不通。此外，PCIe Retimer（重定时器）常被误当成小型 Switch：它只在物理层重做信号整形、均衡与重定时，用来延长高速走线距离，不产生 Type 1 桥、不改 BDF、不做 TLP 路由，对枚举完全透明。',
+        },
+        bullets: [
+          '常见误判 ①：把 Switch 上联口带宽当成每台下游 GPU 独享——4 块 GPU 共享 1 个 x16 USP 上联时，一旦流量被赶出 Switch 或发往主机内存，4 家要分这 63 GB/s。',
+          '常见误判 ②：只看 `DevCap` 支持 MaxPayload 512B 就以为链路跑在 512B——桥与对端最小公共值才生效，实际看 `DevCtl: MaxPayload`（游戏链路检查器里的 `MPS` 字段）。',
+          '常见误判 ③：在虚拟机里为了跑分把 ACS 全关——ACS 承担 VFIO 隔离边界，生产 VM 环境应保留必要隔离并优先用 ATS 解决性能问题。',
+        ],
+      },
+    ],
+    sources: [
+      {
+        label: 'PCI-SIG 官方规范入口',
+        url: 'https://pcisig.com/specifications',
+        note: 'PCI Express Base Specification：PCI-to-PCI Bridge、ACS、Flow Control 与 TLP 路由章节',
+      },
+      {
+        label: 'Linux 内核官方文档门户',
+        url: 'https://www.kernel.org/doc/html/latest/',
+        note: '检索关键词：PCI Peer-to-Peer DMA（p2pdma）、ACS override 风险、IOMMU groups',
+      },
+      {
+        label: 'NVIDIA 官方文档门户',
+        url: 'https://docs.nvidia.com/',
+        note: '检索关键词：NVIDIA-SMI nvidia-smi topo -mp、GPUDirect RDMA ACS、NCCL Troubleshooting ACS',
+      },
+    ],
+  },
+  {
+    id: 'hw-nvswitch',
+    category: '硬件图鉴',
+    title: 'NVSwitch（NVLink 交换芯片与交换托盘）',
+    subtitle: '机内基板与机架交换托盘两种形态、无阻塞 Crossbar、NVLS 归约与域边界',
+    tags: ['NVSwitch', 'NVLink', 'NVLS', 'NVL72', '背板', '交换托盘', 'SHARP'],
+    related: ['nvlink', 'hw-gpu', 'nccl', 'hw-cables'],
+    blocks: [
+      {
+        heading: '速览：定位与典型参考量级',
+        specs: [
+          {
+            label: '核心职责',
+            value: 'NVLink 域内交换',
+            hint: '让所有接入 GPU 共享高速显存语义互联',
+          },
+          {
+            label: '交换结构',
+            value: 'Non-blocking Xbar',
+            hint: '内部无阻塞交叉矩阵，瓶颈在入/出端口注入',
+          },
+          {
+            label: '机内形态',
+            value: 'HGX 基板 NVSwitch 卡',
+            hint: '本机 8 GPU 域，如 H100 配 4 颗三代芯片',
+          },
+          {
+            label: '机架形态',
+            value: 'NVL72 交换托盘',
+            hint: '正面铜色背板连接器矩阵，扩至 72 GPU 域',
+          },
+        ],
+        paragraphs: [
+          'NVSwitch 是 NVIDIA Scale-up 领域的交换芯片：机内 HGX SXM 机型用它把 8 块 GPU 缝成一个全互联域，GB200/GB300 NVL72 机架则把多颗 NVSwitch ASIC 装进独立的 Switch Tray（交换托盘），配合铜背板把 NVLink 域扩到单机架 72 块 GPU。下面所有带宽数字均为对应代际公开典型量级，游戏内以 `nvlinkGen` 与 `lanes` 为准。',
+        ],
+      },
+      {
+        figure: 'hw-nvswitch',
+        caption: '图：机内 NVSwitch 基板卡（深青 PCB、中央方形金属盖、四向铜色 NVLink 扇出走线、两端 OSFP 管理笼与青色灯环）与机架级 Switch Tray 的铜背板连接器矩阵对照。',
+        paragraphs: [
+          '游戏里的 `nvSwitch` 设备有**两种物理形态**，看它在不在服务器机箱内就能区分。第一种在 SXM 机箱内部：是一块狭长的深青色 NVLink 基板卡，中央一个方形金属封装盖，向四周扇出铜色 NVLink 走线，两端有 OSFP 笼子和青色灯环（支持 SHARP 的版本还会有金色/琥珀色 SHARP 灯标），位置就在左右两排 GPU 模组之间。第二种在机架级场景（如预设「NVL72 机架域」）：它不属于单个机箱（`hostId` 为空），模型正面是成排的大型铜色 NVLink 背板连接器矩阵，配青色 NVLink 灯带，而不是普通网口。',
+          '最关键的排障常识：**NVSwitch 上插的不是以太网线，跑的也不是以太网帧或 PCIe TLP**。在游戏里给 NVSwitch 连线时你会发现它只能接受 `nvlink` 介质（连 GPU 或另一台 NVSwitch），如果试图拿 PCIe 线去插它，拓扑规则会直接报错拒绝。',
+        ],
+      },
+      {
+        heading: '1. 内部结构与关键部件',
+        bullets: [
+          '`机内 NVSwitch ASIC vs 机架级 Switch Tray`：机内形态（如 HGX H100 的 4 颗 NVSwitch3、HGX B200 的 2 颗 NVSwitch4）焊在或插在 SXM 基板上，服务于本机 8 GPU 域；机架级形态（NVLink Switch Tray / NVLink Switch System）把交换芯片独立成 1U/2U 托盘插进机架，正面用高密度铜缆连接器接 NVLink 铜背板。游戏「NVL72 机架域」预设为了画面与建模简洁，会把 18 颗物理 ASIC 聚合抽象成 2 个 `NVL-Plane` 交换平面设备（`model` 标 `NVLink Switch Plane (9 ASIC 聚合)`，每个 GPU 用链路连到各平面），教学时要知道这是「多颗物理 ASIC 的聚合视图」，不是机架里真的只有两颗芯片。',
+          '`Non-blocking Crossbar 与端口带宽聚合`：NVSwitch 内部是无阻塞交叉矩阵——只要目的 GPU 的出端口没被占满，任意输入端口到任意输出端口都能同时线速转发。单块 GPU 不是只拉一根线到某一颗 NVSwitch，而是把多条 NVLink 链路（如 HGX H100 的 18 条 NVLink4 按约 `4/4/5/5` 或 `5/4/4/5` 分到 4 颗交换芯片）条带化（striping）并联工作，聚合出整卡 450 GB/s 单向 / 900 GB/s 双向（NVLink4）的峰值。注意：crossbar 无阻塞指的是「交换矩阵内部不拥塞」，多张源 GPU 同时猛打同一块目的 GPU（incast）时，瓶颈仍会出现在目的端 NVLink 端口注入/接收容量并触发排队。',
+          '`与 PCIe Switch 的本质区别`：① 协议与语义不同：PCIe Switch 转发 TLP（MRd/MWr 请求-完成语义、按 BAR/BDF 路由、六池信用）；NVSwitch 承载 NVLink 包/flit，服务 GPU 原生 load/store/atomic 与多播语义、走 CBFC 信用流控与链路重传。② 带宽不在一个量级：单机内 NVSwitch 提供的聚合 GPU 间带宽比 PCIe Gen5 树高一个数量级。③ PCIe 管理口 ≠ 数据口：HGX H100 的主机 PCIe 树上确实能看到 NVSwitch 的 Bridge 设备，但那只是管理/控制接口，GPU 间 NVLink 数据绝不沿 PCIe 树穿过那个 bridge；B200 代起 NVSwitch 甚至不再出现在主机 PCIe 树上，改由基板桥片管理。',
+          '`路由寻址、隔离与 IMEX 管理`：机内单 OS 场景下，NVLink 路由建立在物理 GPU 地址映射之上，应用需先通过 UVA/IPC 获得对端显存访问权；当 NVLink 域跨多个 OS 节点（NVLink Network / MNNVL，如 NVL72 或外部 NVLink Switch System）时，系统会划分独立网络地址空间与分区（PKEY），由 Fabric Manager / NVLink Subnet Manager（NVLSM）负责拓扑发现、分配 LID 与下发交换转发表，跨 OS 指针互访还需运行 **IMEX** 服务配合 Fabric Handle——「物理上插在同一套 NVSwitch 背板上」不等于「不同服务器进程天然能互解指针」。',
+          '`NVLS（NVLink SHARP）在网归约与多播`：支持 NVLink SHARP 的 NVSwitch（三代起，对应 Hopper / NVLink4+）芯片内部集成了归约运算单元和硬件多播引擎：各 GPU 把 partial 结果发进 NVSwitch，交换芯片在内部把多份输入求和合并成一份，再一次性组播/分发回各 GPU，省掉 GPU SM 反复做加法和重复收发的字节。这解释了为什么游戏开启「NVLS 硬件卸载」后 `algbw / busbw` 可能**超过 NVLink 物理线速**——因为归约发生在交换机里，物理线上跑的 `wire` 字节变少了，逻辑带宽不再等于线上带宽！',
+          '`NVLink 域边界`：NVSwitch 的交换世界止步于 NVLink 域边界。普通 HGX 8 卡机的域就是这台机箱本身（8 GPU），跨到另一台 HGX 服务器**绝不能画一条 NVLink 线过去**——出了机内 NVLink 域，数据必须先交给某块 GPU/缓冲区，再经 PCIe 由 HCA/NIC 转换成 IB 或 RoCE 包发出（例外是 NVIDIA 专门的 NVLink Switch System / MNNVL 多节点 NVLink 系统与 Grace C2C 架构）。这也是 TP（张量并行）必须尽量锁死在 NVLink 域内、跨机只能放 DP/PP 的物理根因。',
+        ],
+      },
+      {
+        heading: '2. 数据面与控制面：数据如何流过它',
+        paragraphs: [
+          '看一次机内 NVLS AllReduce 中数据怎样穿过 NVSwitch：8 块 GPU 的通信 kernel 各自从本地 HBM 取出本份数据块（大小记为 `S` 的相关切片），通过本机 18 条 NVLink 链路并行发出写/归约请求 → 这些请求按布线落点进入不同的 NVSwitch ASIC → NVSwitch 入端口识别出这是属于某个 NVLS 组播/归约资源的流量，在芯片内部归约单元中对到达的多份 partial 执行浮点/整型加法 → 归约结果进入交换芯片的组播复制引擎，一份结果同时向多个目的端口复制下发 → 经各 GPU 的 NVLink 端口写回各卡指定的接收 HBM 缓冲区。全程数据面都是硬件流水动作：NVLink 链路层信用校验、crossbar 选路、SHARP 归约算术与组播复制，不碰 PCIe Root Complex，也不把中间结果写回源 GPU 的 SM 寄存器再算一遍。若做普通 Ring AllReduce（不开 NVLS），NVSwitch 就只做纯 crossbar 转发，环形路径上每一跳相邻 GPU 之间经 NVSwitch 点对点传输，网络总搬运字节明显更大。',
+          '控制面则在流量起跑前把「地址、资源和拓扑表」铺好：单机内，NVIDIA 驱动/Fabric Manager 在初始化时探测 NVSwitch 拓扑、建立 GPU 到交换端口的映射、为 NVLS 分配片内归约资源与组播组（multicast group），CUDA/NCCL 侧完成通信缓冲的注册与映射（大消息场景常配合 `ncclMemAlloc` + `ncclCommRegister` 用户缓冲注册减少内部拷贝）；跨 OS 的 NVLink Network 则由 Fabric Manager / NVLSM 分配节点 LID、计算并下发交换芯片转发表、划分 Partition，IMEX 守护进程在节点间同步导出内存句柄权限。一旦这些表项就绪，NVSwitch 在数据面转发时不再询问 CPU 或 SM——这也是为什么 NVSwitch 的控制面配置错了会导致整个 NVLink 域初始化失败，而稳态运行期它不消耗任何主机网络带宽。',
+        ],
+      },
+      {
+        heading: '3. 在游戏里如何观察与动手实验',
+        bullets: [
+          '机内 vs 机架双形态巡游：先在顶栏「预设」载入「HGX H100 单机解剖」，关闭顶栏「图层」→「机箱顶盖」并开启「机内组件」，在左右 GPU 阵列之间找到深青色的机内 NVSwitch 卡；再载入「NVL72 机架域」预设，选中标签为 `NVL-Plane-...`（`model` 注明 `9 ASIC 聚合`）的独立交换平面设备，按 `F` 聚焦观察它的铜色背板连接器矩阵与 `hostId` 为「外部独立」的标签。',
+          '验证「NVSwitch 不能插 PCIe」连线门禁：在左侧「搭建」Tab 的「设备调色板」里点一个 `NVSwitch` 加入拓扑，按 `2` 切到连线模式尝试用 PCIe 连向 NIC 或 PCIeSwitch，观察拓扑体检报错提示（`NVSwitch 交换矩阵只跑 NVLink 协议`）；再尝试用 `nvlink` 连向 NVLink 代际不同的 GPU，看代际不匹配告警；按 `1` 返回观察模式。',
+          'NVLS / NVLSTree 逻辑带宽与物理 wire 对比：载入带 NVSwitch 的 SXM 预设，左侧「流量」→「NCCL 集合通信」先用 `Ring`、关闭「NVLS 硬件卸载」跑 256 MB 消息，记下 `busbw` 与「线速 wire」；再勾选「NVLS 硬件卸载」、算法切到 `NVLS` 重跑——你会看到 `busbw` 上升甚至超过线速标称，而「线速 wire」（物理线上字节）显著下降，底部出现科学提示「busbw 是逻辑归一化带宽」。',
+          'NVLS vs NVLSTree 跨机差异：载入「IB Fat-tree 集群」或切到 RoCE 多机拓扑，在「NCCL 集合通信」勾选「NVLS 硬件卸载」，分别在 `NVLS` 与 `NVLSTree` 算法下运行并配合 `nccl-tests` 终端命令查看报表；注意提示 `NVLS` 跨机部分依赖 CollNet/IB SHARP，而 `NVLSTree` 跨机走普通 Tree，因此 RoCE 网络上也能用 `NVLSTree` 吃到机内归约收益。',
+          '一键「集合算法」A/B 与 NVLink 热力：点击「NCCL 集合通信」里的「一键 A/B 对比」→「集合算法」按钮，在弹出的基准测试结果表（`方案 / algbw / busbw / time / wire / 说明`）里对比 Ring / Tree / NVLS / SHARP 等行；同时把顶栏「图层」热力图切到「链路利用率」，看机内 NVSwitch 到各 GPU 的青色链路是否均匀分担流量。',
+        ],
+      },
+      {
+        callout: {
+          tone: 'amber',
+          title: '误区：NVSwitch 名字里也有 Switch，就把它当成「更快的以太网/IB 交换机」或「PCIe Switch 加强版」',
+          text: 'NVSwitch 既不能插网线跑 IB/RoCE（不能给 NIC 连 NVLink 出线），也不转发 PCIe TLP；它是专门服务 GPU 显存地址/多播语义的 Scale-up crossbar。另一个常见误读是看到 `busbw` 变成 480 GB/s（高于 450 GB/s 线速）就以为链路突破了物理极限——那是 NVLS 在交换机内部完成归约后少传了字节，逻辑带宽口径变了，判断物理端口是否打满永远要看 `wire` 指标与链路利用率。',
+        },
+        bullets: [
+          '常见误判 ①：把「NVL72 逻辑平面数」当成「物理 ASIC 颗数」——游戏里 `NVL-Plane` 是为可视化把 9 颗 ASIC 聚成一个节点，实物 NVL72 用 9 个 Switch tray 共 18 颗交换 ASIC。',
+          '常见误判 ②：把 `4/4/5/5` 布线比例理解成「8 张卡被隔成 4 个小簇」——所有 GPU 都连到全部 NVSwitch，条带化后仍是统一的 8 卡全互联域。',
+          '常见误判 ③：以为机内 HGX 8 卡之间天然可以跨机箱拉 NVLink 铜线——标准 HGX NVLink 域不出机箱；跨机必须走 HCA，跨域内存访问还有 Fabric Manager / IMEX 隔离门槛。',
+        ],
+      },
+    ],
+    sources: [
+      {
+        label: 'NVIDIA NVLink 官方规格页',
+        url: 'https://www.nvidia.com/en-us/data-center/nvlink/',
+        note: 'NVLink4/5/6 链路带宽与 NVLink Switch System 定位',
+      },
+      {
+        label: 'NVIDIA NCCL 官方文档入口',
+        url: 'https://docs.nvidia.com/deeplearning/nccl/',
+        note: '查阅 User Guide：Collectives / Environment Variables（NCCL_NVLS_ENABLE）/ Buffer Registration',
+      },
+      {
+        label: 'NVIDIA 官方文档门户',
+        url: 'https://docs.nvidia.com/',
+        note: '检索关键词：Fabric Manager User Guide（NVSwitch 拓扑与 NVLSM）、IMEX、NVLink SHARP',
+      },
+    ],
+  },
+  {
+    id: 'hw-nic',
+    category: '硬件图鉴',
+    title: 'HCA / NIC 与 SuperNIC（RDMA 网卡）',
+    subtitle: 'RDMA 卸载大脑：DMA/GDR、QP 上下文与 ICM、MR/MTT、UAR 门铃与传输引擎',
+    tags: ['网卡', 'HCA', 'SuperNIC', 'RDMA', 'NIC', 'GDR', '光模块'],
+    related: ['verbs', 'infiniband', 'roce', 'pcie-perf', 'hw-cables'],
+    blocks: [
+      {
+        heading: '速览：定位与典型参考量级',
+        specs: [
+          {
+            label: '核心使命',
+            value: 'Kernel Bypass 卸载',
+            hint: 'RDMA 协议栈在网卡硬件里跑，绕过内核',
+          },
+          {
+            label: '网络侧接口',
+            value: '400G / 800G 级',
+            hint: 'IB NDR/XDR 或以太网 400G/800G 参考量级',
+          },
+          {
+            label: '主机侧接口',
+            value: 'PCIe Gen5/6 x16',
+            hint: 'Gen5 x16 单向编码后约 63 GB/s 参考上界',
+          },
+          {
+            label: '零拷贝关键',
+            value: 'GPUDirect RDMA',
+            hint: '直接 DMA 读写 GPU BAR1 显存免主机中转',
+          },
+        ],
+        paragraphs: [
+          '网卡（在游戏里统称 `HCA / NIC`）是服务器内部 PCIe 世界与外部 IB / RoCE 网络世界之间的「翻译官兼搬运工」。端口速率为当前 AI 集群主流 400G / 800G 参考量级（400 Gb/s = 50 GB/s 单向线速），但能否真跑满 50 GB/s，还取决于本机 PCIe 代数宽度、P2P 门禁与网络拥塞。',
+        ],
+      },
+      {
+        figure: 'hw-nic',
+        caption: '图：窄长 RDMA 网卡外形解剖——左端 PCIe 金手指、中部带散热鳍片的 ASIC 与板载元件、右端银色 OSFP 光模块笼与已插入的光模块拉环（紫环 IB / 蓝环 RoCE / 青环 SuperNIC）。',
+        paragraphs: [
+          '在 3D 机箱尾部附近找一块窄长、方向与 GPU 卡类似的板子，它就是 `nic`：朝向主板插槽的一端是金属 PCIe 金手指，板子中央是一颗顶着密集金属散热鳍片的 ASIC 芯片（RDMA 协议卸载引擎就在这里），靠近机箱尾部挡板的位置立着一个银灰色金属方笼子——OSFP 光模块笼，里面插着的光模块露出一截拉环。拉环颜色是 3D 里分辨它属于哪张网的捷径：**IB 是紫色光环、RoCE 以太网是蓝色光环、SuperNIC 则是青色**。网卡本身插在 PCIe 树上，外部再用 `ib`（紫）或 `eth`（蓝）链路连到对应 Leaf 交换机。',
+          '点选网卡后，右侧「检查」Tab 的 `地址身份与硬件能力` 卡片会列出它的 GUID、LID（IB 下由 SM 分配，未分配为 `0xffff`；RoCE 下为 0）、GID、IP、MAC 与 PCIe BDF——这几个地址分别对应不同层的寻址，别混为一谈。',
+        ],
+      },
+      {
+        heading: '1. 内部结构与关键部件',
+        bullets: [
+          '`HCA、以太 NIC、SuperNIC 与 DPU 的关系`：**HCA（Host Channel Adapter，主机通道适配器）** 是 IB 语境下的 RDMA 网卡，原生实现 IB 链路层（LRH/LID）、传输层（BTH/PSN/ACK）与 verbs offload；**以太网 NIC** 承载 RoCEv2 时是在 UDP/IP 封装里跑同样的 BTH 传输语义（IB over Ethernet）；**SuperNIC**（如 ConnectX-8 系列定位）在传统 HCA/NIC 之上强化了面向 AI 集合通信的遥测拥塞控制、乱序包接收处理（配合交换机的自适应路由/逐包喷洒）与更高端口速率；**DPU**（如 BlueField 系列）则额外集成多核 CPU、内存控制器与可编程基础设施卸载能力，可独立运行网络/存储/安全控制面。在游戏模型里它们统一是 `kind: "nic"`，用字段 `nicRole`（`"hca" | "supernic" | "dpu"`）区分角色，用 `sharpCapable` / `atsCapable` 标记硬件能力。',
+          '`PCIe 接口与 DMA 引擎（GDR vs Staging 的分水岭）`：主机侧金手指把网卡挂到 PCIe Switch 或 RC 下。网卡的 **DMA 引擎**负责不经过 CPU 拷贝地搬运数据：当 GPUDirect RDMA（`policy.gdr`）生效且路径门禁放行时，网卡 DMA 直接通过 PCIe 向 GPU 的 **BAR1** 显存窗口发 `MRd`（发送方向读 GPU HBM）或 `MWr`（接收方向写 GPU HBM），payload 不落地主机 DRAM；当 GDR 关闭、跨 NUMA/ACS/IOMMU 受限或驱动回退时，payload 必须先由 GPU DMA 拷进主机 Pinned DRAM，网卡再从这块 DRAM 搬出（staging/bounce buffer），同一份数据多走好几趟 PCIe 与内存总线。网卡 DMA 读速率还受 MRRS 单请求长度、outstanding Tag 配额与 RTT 乘积（Little’s Law）约束。',
+          '`QP / CQ 上下文与 ICM 缓存`：每条 QP 在硬件眼里有一组状态上下文（QPC：当前状态、SQ/RQ 指针、本端与对端 PSN、重传定时器、拥塞控制速率变量 `RC/RT/α` 等）和 CQ 上下文（CQC）。一个数据中心节点可能有成千上万条 QP，网卡片上 SRAM 放不下全部上下文，于是把它们放在主机 DRAM 的 **ICM（Interface Context Memory，接口上下文内存）**区域，网卡用片上高速缓存缓存活跃的 QP/CQ 上下文——这套机制与 CPU 的 TLB/Cache 思路一模一样。当你把「每连接 QP 数」（`qpPerConn`）从 1 拉到 16 或 32 时，虽然哈希熵增加了，但活跃 QP 数成倍膨胀，一旦超过片上缓存容量就会频繁发生 **ICM cache miss**，网卡不得不跨 PCIe 去 DRAM 读写上下文，导致处理延迟尖刺甚至触发 PFC 反压。',
+          '`PD / MR / MTT：内存注册与权限三件套`：**PD（Protection Domain，保护域）**是一个隔离命名空间：只有挂在同一个 PD 下的 QP、MR、AH、SRQ 才能互相协作，QP 引用别的 PD 的 `rkey` 会报权限错误。**MR（Memory Region）**是 `ibv_reg_mr` 注册的一段连续虚拟地址缓冲区，注册时驱动锁定物理页并建立 **MTT（Memory Translation Table，内存转换表，俗称 HCA 页表）**映射到物理/总线地址。**lkey** 是本端 HCA 校验本地 SGE 地址越界与写权限用的钥匙；**rkey** 是交给对端、允许它对本 MR 做远程读写/原子操作的令牌——对端单边操作要同时闯过「MR access flags 放行」与「对端 QP `INIT` 阶段配置的 `ACCESS_FLAGS` 放行」两道门，而且设置 `REMOTE_WRITE` 必须连带 `LOCAL_WRITE`，接收 SGE 也必须开 `LOCAL_WRITE`（因为是本端 HCA 把网络字节写进内存）。',
+          '`UAR Doorbell MMIO 页与 BlueFlame`：应用 `ibv_post_send` 不发系统调用，而是走三步硬件约定：① 把 WQE（描述 opcode、SGE 列表、远端地址/rkey 等）写进用户态映射的 SQ 环形缓冲；② 写内存屏障后更新主机内存里的 Doorbell Record（DBR，生产者计数器）；③ 向映射到用户态的 **UAR（User Access Region）Doorbell 寄存器页** 做一次 MMIO 写——这次 MMIO 写经 PCIe 变成一个 Posted Memory Write TLP 直达网卡 BAR。网卡核对 UAR 页归属后才启动取指执行，这就是「Doorbell（敲门）」和 Kernel Bypass（绕过的是每次收发包的内核陷入，不是绕过驱动初始化）的物理本质。片上 **BlueFlame** 缓冲进一步优化小包：CPU 直接用写合并（Write-Combining）把小型 WQE 本身随门铃 MMIO 写进网卡，省去网卡再发 PCIe MRd 回主机内存读 WQE 的往返延迟。',
+          '`传输引擎：可靠送达、拥塞闭环与 OSFP 物理出口`：网卡传输引擎把消息按 Path MTU 切片，填上 12B 的 **BTH**（Base Transport Header：OpCode、`P_Key`、24-bit `DestQP`、24-bit `PSN` 包序号）以及扩展头（单边写的 `RETH` 16B 含 VA/rkey/长度、完成通知的 `IMMDT` 4B、响应包的 `AETH` 4B），按 RC 规则维护 `PSN`、收 `ACK`（AETH syndrome 携带状态）、处理 `NAK`（`0x20` 起始 RNR NAK、`0x60` PSN Sequence Error 等）、在超时未收到 ACK 时重传，并执行传统 Go-Back-N（从丢失包起全部重发，所以乱序代价大）。同时它还跑拥塞控制反应端：**RoCE** 收 CNP 后由 DCQCN RP 对 QP 执行乘性降速与快慢恢复；**IB** 则处理 `FECN/BECN` 反馈、查 CCT 表调 `CCTI` 包间延迟（IPD）做注入限速（`policy.ibCcaEnabled`）。所有线上字节最终经尾部 **OSFP 光模块笼**里的光模块完成 SerDes 电信号 ↔ 光信号转换与 FEC 编码发出。',
+        ],
+      },
+      {
+        heading: '2. 数据面与控制面：数据如何流过它',
+        paragraphs: [
+          '以一条跨机 **RDMA Write** 的完整旅程把上下游串起来（假设 GDR 开启、IOMMU `pt`、ACS 不重定向）：① CPU 用户态 proxy 把 WQE 写进 SQ 环并敲 UAR Doorbell（这是一次 4B 的 PCIe Posted MWr TLP）；② 本端 HCA 解析 WQE，若 WQE 不是 Inline 则从 SQ 把请求上下文读进片内并查 MTT 把本地 VA 翻成 GPU BAR1 地址；③ HCA DMA 引擎向 GPU 发 PCIe `MRd`，GPU 回若干 `CplD` 把 HBM 中的 payload 交给 HCA；④ HCA 传输引擎切 MTU、加 BTH/RETH/PSN 与 ICRC（IB 还加 LRH/VCRC，RoCEv2 则加 IPv4/UDP(4791) 头），在链路信用充足（IB 查 FCCL）或 PFC 未暂停（RoCE）时从 OSFP 端口发出；⑤ 沿途 Leaf / Spine 只做逐跳转发（IB 查 LFT 改 VCRC，RoCE 改外层 MAC/TTL 并按需标 CE），**不改 BTH.DestQP**；⑥ 对端 HCA 收包校验 ICRC/VCRC、检查 `rkey` 与 QP 权限、核对 PSN，若全部通过则发 PCIe Posted `MWr` 把数据直接 DMA 进对端 GPU 的 BAR1 HBM，随后按规则回 ACK——纯 RDMA Write 在**对端应用侧不产生任何 CQE 通知**（除非用 Write with Imm 耗一个对端 RQ WQE 发 `RDMA_WITH_IMM` CQE）。',
+          '在这条链路里，「数据面每包都做的高速硬件动作」包括：WQE 字段解析（硬件卸载在片内缓存命中时）、MTT 地址翻译、DMA 请求发起、报头封装/解封、ICRC/VCRC 校验、PSN 序号核对与重排缓冲、链路信用/PFC 状态机以及 QP 级拥塞限速器执行。「控制面慢速但关键的动作」则是：开机 PCIe 枚举与 BAR 分配、IOMMU 映射、驱动 `ibv_open_device` / `ibv_alloc_pd` / `ibv_reg_mr`（锁页建 MTT 可能耗时毫秒级）与 `ibv_create_qp/cq`（分配 ICM 上下文空间）、QP 状态机从 `RESET → INIT → RTR → RTS` 的原子推进与参数交叉配对（`A.sq_psn = B.rq_psn`），以及对端 `QPN / LID / GID / PSN / rkey / addr` 名片的带外（OOB TCP Socket 或 RDMA-CM）交换。若换成 **RDMA Read**，发起端 HCA 发的是不带 payload 的 Read Request，远端 HCA 要自己从本地内存/GPU 显存 DMA 读出数据、分多个 Read Response 包回传——所以 Read 方向额外吃「在途 outstanding Read 配额 × RTT」的带宽积上限，且发起端必须给自己的落点 SGE 开 `LOCAL_WRITE`。',
+        ],
+      },
+      {
+        heading: '3. 在游戏里如何观察与动手实验',
+        bullets: [
+          'GDR 直通 vs 主机内存中转 A/B：选多机拓扑（如顶栏「预设」载入「双机 RDMA 直连」或「8 机 Rail 集群」），左侧「流量」点「跨机 GDR 测试」记录底部「有效 Goodput」；然后点「一键 A/B 对比」里的「GDR 开/关」（或手动切换「GPUDirect RDMA」开关 / 终端 `set gdr off` 再 `set gdr on`），观察基准表中两行的 `time` 与 `wire` 以及事件流里 `GPUDirect RDMA 直通` 与 `Host DRAM 暂存 staging` 的切换日志。配合 `nvidia-smi topo -mp` 看两机 GPU 到各自 NIC 的 PCIe 距离。',
+          'perftest 四命令辨内存与语义：按反引号键（Esc 键下方）打开仿真终端依次执行：① `ib_write_bw --use_cuda=0`（`--use_cuda` 指定 CUDA 0 号 GPU 显存缓冲，注意 `0` 是 GPU 序号不是 false）；② `ib_write_bw`（不带 `--use_cuda` 时与真机一致使用主机内存 MR，游戏 `startP2p` 走 `forceStaging`）；③ `ib_write_bw --use_cuda=0 --no-gdr`（沙盒专用参数，强制模拟 GDR 失效回退 DRAM bounce）；④ `ib_read_bw` 与 `ib_send_bw`（分别观察读方向往返配额限制与 Send 消耗 RQ 的行为）。每次跑完用 `show counters` 看吞吐/重传/PFC 汇总，点「停止全部流量」清空再测下一项。',
+          'Verbs 状态机与 RNR / 权限 / CQ 溢出亲手造错：右侧切到「Verbs」Tab，先用各端 QP 卡片上的 `INIT` / `RTR` / `RTS` 按钮手动推进（或对端未就绪直接发观察报错）。在「故意配错，再看报错：故障注入」区分别勾选 `RQ 无接收 WQE`（配 Send 观察 RNR NAK 与重试）、`rkey 错误` 或 `QP 权限缺失`（观察 Remote Access Error 使 QP 进 `ERR` 与后续 WR 连带 `WR_FLUSH_ERR`），取消故障后严格按提示先点 `ERR → RESET` 再 `INIT → RTR → RTS` 恢复。再勾上「模拟停止自动轮询 CQ（测 CQ Overrun）」连续点「写入 WQE + 敲 Doorbell」，看 `CQ Ring` 槽位填满溢出，最后取消勾选并点 `ibv_poll_cq` 手动排空。',
+          '第 3 关官方点火仪式全流程：进入第 3 关「RDMA 点火仪式」（`m3-verbs-ignite`）。先在左侧「任务」Tab 看通关条件（该关载入时 SM 未扫完、LID 未分配、QP 停在初始态）。在右侧「Verbs」Tab 顶部「分步建连引导」依次点击：**① 启动 SM (IB)**（等约 3 秒扫描完成）→ **② 交换名片**（先选 `OOB 带外`，熟悉后可重开切 `RDMA-CM` 对比）→ **③ 两端到 RTS**（观察 PSN 交叉配对）→ **④ 投递 B 的 Recv**；然后在下方「WR 构造器与 Doorbell」把 `工作请求 Opcode` 下拉选为 `RDMA_WRITE_IMM`（可调 `imm_data` 十六进制值与 `Inline`/`BlueFlame`/`IBGDA` 开关），点「写入 WQE + 敲 Doorbell」并用 `ibv_poll_cq` 或自动轮询确认 A 收到 SQ CQE、B 收到带 `WITH_IMM` 的 RQ CQE，最后点左侧「任务」Tab 的「检查任务完成 / 验收」。',
+          '追包解剖 BTH 头与多 QP 负载散开：左侧「流量」发一条「RDMA Write 压测」，在 3D 场景中点击一个正在飞的青色/紫色数据块——右侧会自动跳到「协议栈」Tab，点击「镜头跟随此数据块」开启 Chase Cam 跟拍，看顶部 `QP / PSN`、逐跳路径芯片 `pathLabels` 与报文逐段字节条（点击 BTH 段查看 `DestQP`、PSN 与 FECN/ECN 字段；用「实时飞行包」列表可切换观察 CNP 包）。随后到「路由、拥塞与网络制式」把「每连接 QP 数」从 `1` 改成 `16` 重新发流，观察子流数分裂与路径分散效果。',
+        ],
+      },
+      {
+        callout: {
+          tone: 'red',
+          title: '误区：「开启 GDR 就等于 CPU 完全不参与」「RDMA Write 拿到本地 CQE 就是对端应用已经读完」',
+          text: 'GDR（GPUDirect RDMA）只承诺 **payload 不在主机 DRAM 做中转拷贝**，并不承诺 CPU 完全消失：CPU proxy 仍要建 QP、写 SQ WQE、敲 doorbell、处理完成通知（IBGDA 可让 GPU kernel 直接写门铃进一步绕开 CPU 提交，但控制面初始化仍在）。另外发起端 `ibv_poll_cq` 轮询到本地 SQ CQE 只说明本地 WR 已执行完；对纯 RDMA Write 而言，远端应用没有收到任何 RQ CQE，必须靠协议级 flag/fence 或 Write with Imm 才能安全通知对端。把 GID index 指到 RoCE v1 或 `fe80::` link-local 上，还会出现「同交换机直连能通、跨 Leaf 必挂」的经典假象。',
+        },
+        bullets: [
+          '常见误判 ①：以为 RoCE 的 GID 就是 IP 字符串——一张网卡 GID 表里同时有 `RoCE v1`、IPv4-mapped `RoCE v2` 和 IPv6 link-local 多条索引，选错 `sgid_index`（或 `NCCL_IB_GID_INDEX`）封装格式就变了。',
+          '常见误判 ②：为了摊平 ECMP 哈希无上限加 QP——QP 上下文存在主机 DRAM 里，超出 HCA 片上缓存后 ICM miss 与 MTT 缓存压力反而吃掉省下来的带宽。',
+          '常见误判 ③：QP 进 ERR 后看到满屏 `WR_FLUSH_ERR` 就以为网络全断了——`FLUSH` 只是排在前面的第一条出错 WR 把 QP 打进 ERR 后的连带冲刷，要找第一条非 FLUSH 错误码（如 `REM_ACCESS` / `LOC_PROT` / `RNR_RETRY_EXC`）。',
+        ],
+      },
+    ],
+    sources: [
+      {
+        label: 'NVIDIA Networking 官方文档门户',
+        url: 'https://docs.nvidia.com/networking/',
+        note: '检索关键词：ConnectX-8、BlueField-3 SuperNIC、RDMA Aware Networks Programming、PRM（QPC/MTT/UAR/BlueFlame）',
+      },
+      {
+        label: 'NVIDIA GPUDirect 官方文档入口',
+        url: 'https://docs.nvidia.com/gpudirect/',
+        note: 'GPUDirect RDMA：BAR1、IOMMU/ACS 要求与内存可见性顺序保证',
+      },
+      {
+        label: 'OpenFabrics Alliance 社区',
+        url: 'https://www.openfabrics.org/',
+        note: 'libibverbs / rdma-core 生态与 perftest 测试套件（ib_write_bw / ib_read_bw / ib_send_bw）',
+      },
+    ],
+  },
+  {
+    id: 'hw-storage',
+    category: '硬件图鉴',
+    title: '存储节点与 NVMe 阵列',
+    subtitle: 'NVMe SQ/CQ 与 NAND/FTL、U.2 热插拔背板、GDS 与 NVMe-oF、Checkpoint 风暴',
+    tags: ['存储', 'NVMe', 'NVMe-oF', 'SSD', 'GDS', 'Checkpoint', '背板'],
+    related: ['pcie-arch', 'hw-pcie-switch', 'hw-nic', 'roce'],
+    blocks: [
+      {
+        heading: '速览：定位与典型参考量级',
+        specs: [
+          {
+            label: '总线协议',
+            value: 'NVMe over PCIe',
+            hint: '高深度多队列 PCIe 固态存储协议，非 SATA/AHCI',
+          },
+          {
+            label: '盘位形态',
+            value: '4× U.2 / U.3 托架',
+            hint: '带提手金属热插拔托架与绿/琥珀指示灯',
+          },
+          {
+            label: '跨机承载',
+            value: 'NVMe-oF（IB/RoCE）',
+            hint: 'NVMe 队列映射到 RDMA Fabrics 上跨机读写',
+          },
+          {
+            label: '零拷贝进阶',
+            value: 'GDS 绕过 CPU 缓冲',
+            hint: 'GPUDirect Storage 让存储数据直达 GPU 显存',
+          },
+        ],
+        paragraphs: [
+          '存储子系统是大模型训练里「喂数据」与「救命回档」的两条生命线：数据集分片读取（DataLoader）与周期性 Checkpoint（模型权重 + 优化器状态，轻松达到 TB 级）都要穿过 PCIe 与网络到达 SSD 介质。在 Fabric Lab 3D 中，`storage` 设备是一个机内 PCIe 端点/存储目标抽象，用来观察存储流量在机内与 Fabric 上的走向与争用，不逐位仿真 NAND 闪存颗粒内部擦写时序。',
+        ],
+      },
+      {
+        figure: 'hw-storage',
+        caption: '图：存储节点的 4 盘位 U.2/U.3 NVMe 托架特写（金属提手、绿/琥珀双色状态指示灯）与机箱内 PCIe 接口、后端连接 HCA/网络出口的数据通路。',
+        paragraphs: [
+          '在游戏 3D 模型中，`storage` 设备一眼就能认出来：它是一个扁平的金属存储模组，正面并排装着 **4 个带金属提手的矩形盘位托架**（U.2 / U.3 SSD 托架造型），每个托架角上都有绿色或琥珀色的 LED 小灯（绿色常代表在线/活动正常，琥珀色常用于告警、定位或读写活动指示，具体语义由厂商背板定义）。它的标签前缀通常带 `NVMe` 或 `Storage`，检查器型号字段会显示 `NVMe Storage`（默认模型名为 `NVMe-oF Storage Array`）。',
+          '千万不要把它跟外部 Leaf 交换机搞混：存储模组不直接长 `ib` 或 `eth` 网口插在接入交换机上——在游戏连线规则里它属于**机内 PCIe 设备**，先用琥珀色的 `pcie` 线挂在 PCIe Switch / CPU 下，或者通过本机 HCA/NIC 桥接到外部网络。',
+        ],
+      },
+      {
+        heading: '1. 内部结构与关键部件',
+        bullets: [
+          '`NVMe 协议队列（SQ/CQ）与 NAND Flash`：NVMe SSD 的核心是「主控 SoC + DRAM 缓存（或 HMB 借用主机内存）+ 多通道 NAND Flash 颗粒阵列」。NVMe 协议抛弃了 SATA AHCI 的单队列瓶颈，原生支持最多 64K 条命令的**提交队列（SQ）/ 完成队列（CQ）**队列对——主机驱动在内存里写 SQ 项、敲 PCIe MMIO Doorbell，SSD 主控通过 PCIe DMA 主动把命令和主机数据取走，写完后把 CQE 写到主机内存并触发 MSI-X 中断。正是这种「海量队列深度 + 多 Die 并行闪存通道 + 无锁多核提交」让一块 NVMe SSD 就能把 PCIe x4 带宽吃到接近满速。',
+          '`FTL 闪存翻译层与写放大 / 磨损`：NAND 物理特性很「拧巴」——读和编程（写）以 **Page（页，如 16 KB）** 为单位，**擦除却只能以 Block（块，几百个页）** 为单位，而且已写过的页不能直接覆盖写，必须先整块擦除。SSD 主控里的 **FTL（Flash Translation Layer）**维护 LBA 逻辑地址到闪存物理页的映射表，用垃圾回收（GC）把有效页搬走再擦除整块。这就产生了**写放大（Write Amplification）**：主机写 1 GB 数据，闪存实际写入量可能是 2–4 GB；写放大不仅消耗 PCIe/NAND 带宽，还直接消耗有限的 P/E（编程/擦除）寿命（企业盘用 DWPD 每天整盘写入次数衡量耐久度）。训练高频 Checkpoint 混合随机小写时，FTL 映射表缓存miss和 GC 抖动是尾延迟尖刺的主要来源。',
+          '`4 盘位 U.2 / U.3 托架与热插拔背板`：U.2 / U.3（SFF-TA-1001 系列接口）是 2.5 英寸企业级 NVMe SSD 的主流形态，连接器在一个物理接口上同时承载 **PCIe x4 高速差分信号、12V/3.3V 供电与热插拔管理信号**。托架的金属提手不只是为了好拔——按下提手解锁卡扣时，先断开电源引脚再分离高速信号触点（分阶引脚长度设计），实现带电插拔；推入到底后信号先接触、电源后接通，由背板与主板热插拔控制器依次上电与复位。新一代高密度服务器也常用 E1.S / E3.S（EDSFF）规格提升每 U 盘位密度与散热。',
+          '`为什么 Checkpoint 与数据加载能打爆存储和共享网络`：一个大模型训练任务保存 Checkpoint 时，不只是写模型权重 `P` 字节——Adam 等优化器的一阶/二阶动量往往还要额外存 `2P` 甚至 `4P` 字节，叠加混合精度 master weights 后总状态可达参数量的数倍！当几十上百个训练 rank 在同一时间步结束反向后**同时**向共享并行文件系统（或 NFS/对象存储网关）倾泻数百 GB 到数 TB 的 Checkpoint 分片，就形成典型的**周期性存储 Incast 洪峰**：存储前端网络端口、Leaf 上行链路与存储控制器的写带宽瞬间被打满。如果存储流量和训练梯度 RDMA 流量**挤在同一个网络、同一个无损优先级队列**里，PFC 反压或 ECN 降速会直接殃及梯度 AllReduce，把一次存盘放大成整集群训练步长卡顿（这也是生产上强调存储网与训练后端网物理隔离或严格 QoS 队列隔离的原因）。',
+          '`GDS（GPUDirect Storage）与 NVMe-oF 路径对比`：传统加载路径是 `SSD → PCIe → CPU DRAM bounce buffer →（CPU/GPU 拷贝）→ PCIe → GPU HBM`，同一份数据在 PCIe 上跑两遍、还在主机内存落一次脚。**GDS（GPUDirect Storage，cuFile API 底层）**让数据通路变成 `NVMe SSD（或 NVMe-oF 存储目标）→ PCIe P2P 直传（或经 NIC DMA）→ GPU HBM 显存`，绕过 CPU bounce buffer 与昂贵的 CPU memcpy，大幅降低 DataLoader CPU 占用与加载延迟。**NVMe-oF（NVMe over Fabrics）**解决的则是「SSD 不在本机插槽里」的问题：它把 NVMe 的 SQ/CQ 提交与完成机制封装到网络 Fabric 上——跑在 IB 上叫 NVMe/IB，跑在 RoCE 上叫 NVMe/RoCE——远端存储服务器上的 SSD 因此能像本地盘一样被挂载访问。组合起来，「NVMe-oF 跨机运输 + GDS 直达 GPU 显存」就是现代 AI 数据湖直通显存的完整拼图。',
+          '`游戏内 storage 设备的定位与行为`：在本游戏模型中，`storage` 设备的职责是充当**存储/数据流量的源（Source）或汇（Sink）**参与路径规划与链路负载计算。它在拓扑上属于 PCIe 设备（`isPcieDeviceKind` 包含 `storage`），可通过 `pcie` 介质连到 `PCIeSwitch / CPU / NIC / GPU`（不能直接拿 `ib`/`eth` 线插外部交换机）。当流量从一台服务器的 `storage` 发往远端节点时，仿真路由会计算它经本机 PCIe 路径直达本机出口 NIC 的代价（对应 `hostCpuOrStorageToNicCost`）：优先选 PCIe 距离近的本地 NIC，`hostDram` 标记为 `false`（存储控制器/主机 I/O 直接 DMA 给 NIC，不套用 GPU 的 GDR bounce 惩罚）；但如果存储离出口 NIC 跨了 Socket（走 UPI/SMP），吞吐系数会明显折减（`capFactor` 从约 0.9 降到约 0.35），这正好复现了真实服务器「NVMe 盘跨 NUMA 访问远端网卡掉速」的现象。',
+        ],
+      },
+      {
+        heading: '2. 数据面与控制面：数据如何流过它',
+        paragraphs: [
+          '用一次「远端存储阵列 → 训练 GPU 显存」的数据读取旅程看清全链路：远端存储节点的 `storage`（NVMe 阵列）收到读请求后，本地 NVMe 主控从 NAND 读出数据块、经背板 PCIe x4 进入存储节点本机的 PCIe Switch → 若存储节点通过 NIC 对外提供存储服务，数据经本机 PCIe（或 NIC 的 DMA 引擎）送上 NIC → 封装成 NVMe-oF / RDMA Read Response（或 Write）报文经 OSFP 光模块进入存储前端网络（IB Leaf/Spine 或 ETH Leaf/Spine）→ 跨 Spine 到达训练服务器接入的 Leaf → 到达训练服务器的 HCA/NIC → 若走 GDS，NIC 直接发 PCIe Posted MWr 到训练 GPU 的 BAR1 把数据写进 HBM；若不启用 GDS 或 P2P 受限路径，数据先落主机 Pinned DRAM bounce buffer，再由 GPU 发起 CUDA memcpy 搬入显存。在这条旅程中，**数据面每包/每块都做的硬件动作**是：NVMe 控制器闪存读取与 DMA 发包、PCIe Switch 地址路由与 crossbar 转发、NIC 传输层序号/重传与 PCIe DMA 读写、交换机逐跳队列调度与转发。NVMe SSD 在这条链路上的持续吞吐上限 = `min(本机 PCIe x4 带宽, NVMe 队列并发 IOPS 上限, NIC 网络带宽, 路径收敛后可用带宽)`——任何一环缩水都会让整体掉到短板水位。',
+          '「控制面慢速但关键」的工作发生在数据流动之前和故障之后：OS 内核 PCIe 枚举发现 NVMe 控制器（分配 BAR0）、下发 `NVMe Identify Controller / Identify Namespace` 管理命令摸清盘容量与命名空间结构、创建 I/O SQ/CQ 队列对（`Create I/O Submission/Completion Queue`）并绑定 MSI-X 中断向量；如果是 NVMe-oF，initiator（发起端）还要先建立 `Admin Queue` 连接到远端存储子系统（subsystem NQN 认证/发现）、再为每个 I/O 队列建立 RDMA QP 并推进到 RTS；文件系统（如并行文件系统客户端或 ext4/XFS）挂载与块分配、以及 GDS 所需的 `cuFile` 句柄与缓冲区 DMA-BUF/MR 注册也都在控制面完成。稳态大批量读数据时，NVMe 驱动和 RDMA 一样采用 kernel bypass 直接提交 SQ 项，不需要每个 I/O 都陷入内核控制面。游戏里 `storage` 设备正是把这段「PCIe 机内段 + NIC 出口段 + 外部 Fabric 段」拼成一条完整可观测的存储流量路径。',
+        ],
+      },
+      {
+        heading: '3. 在游戏里如何观察与动手实验',
+        bullets: [
+          '添加 NVMe 存储并观察自动 PCIe 接线：进入任意带服务器的沙盒拓扑，左侧「搭建」Tab 找到「设备调色板」，确认「目标机箱（机内组件归属）」下拉选为 `自动挂到当前选中机箱 / 首台机箱`（或指定某台 Server），点击 `NVMe 存储（NVMe 存储端点）`。添加后它会被选中并自动用 `pcie` 线挂到该机箱的 PCIe Switch（没有 Switch 则挂 CPU）。点右侧「检查」Tab 的「进入机箱解剖」，关闭顶栏「图层」→「机箱顶盖」看清 4 个盘位托架，并在「地址身份与硬件能力」里记下它的 `BDF`。',
+          '让存储作为流量源发起跨机传输：选中刚加好的 `NVMe 存储`，在右侧「检查」Tab 底部点「设为流量源」，再在「通信对端」下拉框里选另一台服务器的 GPU（或另一台存储设备）点「固定为对端」，然后点击「RDMA Write 压测」（或点「发 PING」做轻量可达性探测）。观察左侧「流量」Tab「活跃流」列表里新出现的流与 3D 路径：它会先走琥珀色 PCIe 到本机出口 NIC，再变紫（IB）或蓝（RoCE）穿过网络，最后到对端。注意左侧「流量」下拉里默认只列 GPU 和 NIC，给存储设流要用检查器的「设为流量源/目的」按钮。',
+          '验证「存储不能直接插 IB/ETH 交换机」规则：按 `2` 切到连线模式（或选中存储后使用连接工具），尝试从 `NVMe 存储` 拉一条 `ib` 线到 `IB Leaf`（或拉 `eth` 线到 `ETH Leaf`），观察规则拒绝提示（IB/以太网链路两端必须是 NIC 或对应交换机）；再改用 `pcie` 介质把它连到本机另一颗 CPU 下的 PCIe Switch，完成接线后按 `1` 回到观察模式。终端跑 `lspci -tv` 确认它的 BDF 出现在新的桥层级下。',
+          '存储跨 NUMA 选路折减观察：在双 Socket 机箱里添加一个存储设备并确保它挂在 NUMA 0 的 PCIe 子树下，本机 NUMA 0 与 NUMA 1 下各有 NIC 时，选中存储点「发 PING」或向远端发一条「RDMA Write 压测」。阅读事件流里存储源路径解释（`源 ... 经本机 PCIe 路径直达 NIC ...`）：比较它优先直连同 NUMA 侧 NIC 与被迫跨 Socket 走 SMP（UPI）时的吞吐差异，点中那条 `smp` 浅蓝链路看其利用率被抬高。',
+          'Checkpoint 式突发洪峰与无损队列争用：在左侧「流量」→「路由、拥塞与网络制式」中先把「背景噪声流强度」拉到 `60%` 或打开「多对一 Incast 攻击流」，模拟多节点同时向存储/热点出口倾泻数据；开启顶栏「图层」→「队列柱」并把热力图切到「队列深度」与「PFC 暂停」，同时启动「NCCL 集合通信」`Ring` 观察「线速 wire」与 `busbw` 是否被反压拖垮。接着用预设按钮「仅 PFC 无损（无 ECN）」与「PFC 兜底 + ECN/DCQCN 主调」做切换对比，配合终端 `show pfc` 和 `show ecn` 看暂停与 CE 计数变化。',
+        ],
+      },
+      {
+        callout: {
+          tone: 'amber',
+          title: '误区：「GDS 可以绕过 CPU 就直接连到 Leaf 交换机」「存储带宽只看 SSD 标称读写速度」',
+          text: 'GDS（GPUDirect Storage）绕过的只是**主机 CPU 内存 bounce buffer 与 CPU 拷贝**，物理链路依然要经由网卡 NIC 或本机 PCIe 拓扑走到存储端点——不是让 SSD 插根网线直接连交换机。而且 SSD 宣传页的「14 GB/s 顺序读」是理想大队列纯读峰值：真实 Checkpoint 是多节点并发、混有文件系统元数据更新与 FTL 垃圾回收的负载，跨机后还会被 NVMe-oF 网络带宽、Leaf 收敛比与无损反压进一步压缩，木桶效应极其明显。',
+        },
+        bullets: [
+          '常见误判 ①：用 `TrafficPanel` 的 SRC 下拉框找不到存储就以为游戏不支持存储流量——下拉框只过滤了 `gpu` 和 `nic`，选中存储设备后点检查器的「设为流量源」即可把它设为端点。',
+          '常见误判 ②：在 IB 网络下把 `policy.fabric` 切来切去以为会自动把存储链路变成 `ib`——`set fabric` 只改协议制式绝不改物理线缆 `medium`，存储到 PCIe Switch 的连线永远是 `pcie`。',
+          '常见误判 ③：以为存储读写只是「后台小事」不会影响训练——共享队列下存储洪峰触发的 PFC Pause 会把同优先级梯度同步一并按住，造成几百张卡同时空等。',
+        ],
+      },
+    ],
+    sources: [
+      {
+        label: 'PCI-SIG 官方规范入口',
+        url: 'https://pcisig.com/specifications',
+        note: 'NVMe 底层承载 PCIe 接口规范（队列、MSI-X、热插拔相关基础）',
+      },
+      {
+        label: 'Open Compute Project（OCP）官方站',
+        url: 'https://www.opencompute.org/',
+        note: '检索关键词：NVMe、EDSFF、存储硬件规范与数据中心存储模块',
+      },
+      {
+        label: 'NVIDIA GPUDirect 官方文档入口',
+        url: 'https://docs.nvidia.com/gpudirect/',
+        note: '查找 GPUDirect Storage（GDS / cuFile）与 GPUDirect RDMA 文档入口',
+      },
+    ],
+  },
+  {
+    id: 'hw-ib-leaf',
+    category: '硬件图鉴',
+    title: 'InfiniBand Leaf 接入交换机',
+    subtitle: 'LID/LFT 转发、SL→VL 队列隔离、绝对信用防丢与 SMA 代理响应',
+    tags: ['IB Leaf', 'InfiniBand', '接入交换机', 'LID', 'LFT', '光模块', '信用流控'],
+    related: ['infiniband', 'hw-sm', 'hw-nic', 'hw-ib-spine', 'verbs'],
+    blocks: [
+      {
+        heading: '速览：定位与典型参考量级',
+        specs: [
+          {
+            label: '网络层级',
+            value: '接入层第一跳',
+            hint: '直接承接服务器 HCA 与存储/网关节点流量',
+          },
+          {
+            label: '转发依据',
+            value: 'DLID 查 LFT',
+            hint: '线性转发表给出目的 LID 对应的出端口',
+          },
+          {
+            label: '端口参考速率',
+            value: '400G NDR 级',
+            hint: 'NDR 400G 主流；XDR 800G 新一代',
+          },
+          {
+            label: '防丢机制',
+            value: '逐 VL 信用流控',
+            hint: '先拿 FCCL 额度再发包，链路级预防丢包',
+          },
+        ],
+        paragraphs: [
+          'IB Leaf（接入交换机 / 叶交换机）是每台服务器 HCA 插进 InfiniBand 子网后遇到的**第一台交换机**。与以太网交换机不同，它工作在 IB 链路层，按目的 LID 查硬件 LFT 做低延迟直通转发，并用每条 VL 独立的绝对信用额度保证「没有缓冲空间就绝不往链路上发」，从机制源头避免缓冲溢出丢包。端口速率为典型参考量级，游戏内以链路 `speedGbps` 为准。',
+        ],
+      },
+      {
+        figure: 'hw-ib-leaf',
+        caption: '图：IB Leaf 机架交换机外观——深灰金属机箱、前面板多排 OSFP 端口笼（部分插入带紫色拉环的光模块）、紫色链路指示灯，以及左侧管理网口与小尺寸 OLED 状态屏。',
+        paragraphs: [
+          '在 3D 全景里，IB 交换机群通常架在服务器上方或后方的交换机层：Leaf 处于较低层、直接引出紫色 `ib` 线缆连向各台服务器机箱尾部 HCA 的紫色 OSFP 光模块。它是一台深色金属机架式交换机，前面板密布多排银色 OSFP 端口笼子，插着的光模块拉环和面板链路 LED 都是**紫色系**（`SEM.ib = #a78bfa`），最左侧能看到一个单独的 RJ45/管理口区域和一块很小的深色 OLED 状态显示屏。',
+          '和以太网 Leaf 并排摆放时一眼就能区分：**IB Leaf 是紫色灯/紫拉环，ETH Leaf 是天青/蓝色灯与蓝色拉环**，而且两者之间绝不能拉直连线——游戏连线规则规定 IB 端口不能直连以太网交换机。点选 IB Leaf 后，右侧「检查」Tab 的角色标签写着 `InfiniBand 叶交换机（LID LFT 二层转发）`，并多出「转发表 / 路由表」卡片。',
+        ],
+      },
+      {
+        heading: '1. 内部结构与关键部件',
+        bullets: [
+          '`Leaf 接入角色与局部接入域`：Leaf（边缘/接入层）的核心职责是把下挂的多个服务器端口汇聚起来接入 IB 子网。一台 Leaf 下挂的所有主机端口构成一个局部接入单元：在 Rail-optimized 或单层小集群中，若源与目的接在同一台 Leaf 下，流量只需经过这 1 台交换机就能直达（1 跳），完全不惊动上层 Spine；只有跨 Leaf 的流量才需要从 Leaf 上行端口送往 Spine 层再转去目的 Leaf。因此 Leaf 的下联端口数（接服务器）与上联端口数（接 Spine）之比直接决定了这台接入交换机的收敛比。',
+          '`前面板 OSFP 端口笼与内部交换 ASIC`：所有光模块/铜缆信号汇聚到机箱内一颗大容量 IB 交换 ASIC 上。IB 交换机默认采用 **Cut-through（直通式）转发**：包还没收完，只要头部的 DLID 与 VL 字段到达并查好 LFT、确认下一跳链路有信用，就开始往出端口转发，把单跳转发延迟压到百纳秒量级。在逐跳完整性上，IB 用**双 CRC 分工**：`VCRC`（16-bit Variant CRC）覆盖每跳会变的字段（如 VL），**每台交换机每转发一跳都会重算 VCRC**；`ICRC`（32-bit Invariant CRC）只覆盖端到端不变字段，穿过多台 IB 交换机保持不变，直到目的 HCA 才验证——中间的以太网式 TTL 递减、IP 路由查找在普通 IB Leaf 上根本不存在。',
+          '`LID（Local Identifier）与 LFT（Linear Forwarding Table）`：LID 是 **16-bit 子网内本地地址**，由 SM 在初始化时统一分配给端口（未分配常显示 `0xffff`，普通单播常用范围 `0x0001–0xBFFF`），写在 LRH 头的 `DLID / SLID` 字段里。IB Leaf 查的是 **LFT**：以目的 `DLID` 为线性下标的硬件表项，内容就是「出端口号」（部分实现还支持一个 LID 对应多个候选端口配合 LMC/AR 做分流）。普通 IB 交换机转发时**绝不修改包的 DLID 或 SLID**，也不做源 LID 自学习或未知目的洪泛——这点和以太网 MAC 学习截然不同。另外当 SM 配置了 `LMC > 0` 时，一个物理端口可以分到 `2^LMC` 个连续 LID，应用用不同目的 LID 即可让同一对端口的流量分散到多条物理路径。',
+          '`SL → VL 映射与虚拟通道（VL）缓冲队列`：包在源端被赋予 `SL`（Service Level，4-bit 0–15，代表优先级/QoS 意图），`SL` 在整条子网路径中**保持不变**；但物理链路上跑的是 `VL`（Virtual Lane，VL0–VL14 共 15 个数据 VL，加 VL15 专用管理通道），**VL 可以逐跳改变**：Leaf 出端口查 `SL2VL` 映射表决定这个 SL 在本条出链路上走哪个 VL。关键在于每个 VL 都有**独立的接收缓冲队列和独立的信用计数**，出端口由一个 VL Arbiter（仲裁器）按权重（WRR，以 64B 单元计）在不同 VL 间调度发送。这样，某一条低优先级或拥塞的 VL 缓冲满了、信用耗尽发不出包时，**不会把另一个有信用、不拥塞的 VL 堵死**——这是 IB 链路层对抗队头阻塞的重要设计。',
+          '`基于信用的链路层流控（Credits / FCP 绝对额度）`：IB 不丢包的物理根基是信用制而非事后 Pause。接收端实时统计已接收块数 `ABR` 与当前空闲缓冲空间，算出**绝对信用上限 FCCL = ABR + Available Buffer**，通过反向链路上的 **FCP（Flow Control Packet）**发给上游发送端口；发送端维护累计已发块数 `FCTBS`，**只有当 FCTBS + 本包块数 ≤ FCCL 才允许发包**（1 个 credit block = 64B，单次最大窗口 2048 credits = 128 KB，12-bit 字段模 4096 计数）。因为发送前已经拿到了接收方空闲缓冲的「预授权」，接收缓冲理论上永远不会被灌爆。代价是：当下游拥塞吃光信用时，上游只能停发等待 FCP 更新，压力沿链路逐级向上游传导（信用反压/拥塞扩散）。',
+          '`SMA 管理代理与 MAD/SMP（QP0/VL15）及 IB CCA`：每台 IB 交换机和 HCA 内部都内嵌一个 **SMA（Subnet Management Agent，子网管理代理）**，它不是独立主机进程，而是设备固件里的管理状态机。SMA 在保留的 **QP0 + VL15** 通道上接收 SM 发来的 **SMP（Subnet Management Packet，属于 MAD 管理包族）**，按 `AttributeID`（如 `NodeInfo 0x0011`、`PortInfo 0x0015`、`SwitchInfo 0x0012`、`LinearForwardTable`）读取或修改本机端口属性、LID 与 LFT 表项并回 SMP 响应。VL15 是最高优先级的管理通道，**不受普通数据 VL 信用流控限制**（因此 OpenSM 用 `maxsmps` 限制同时在网的 SMP 数量防管理洪泛）。此外，IB 的拥塞管理（IB CCA）与信用流控正交：交换机在拥塞 VL 上给数据包 BTH 标 **FECN（前向拥塞通知）**，目的 HCA 收到后向源 HCA 回 **BECN（反向拥塞通知）**，源 HCA 据此增大 `CCTI` 索引、按 CCT 表插入更大的 `IPD`（包间延迟）主动降注入速率（游戏内开关 `policy.ibCcaEnabled` / 终端 `set ib-cca on`）。',
+        ],
+      },
+      {
+        heading: '2. 数据面与控制面：数据如何流过它',
+        paragraphs: [
+          '跟一条从服务器 A 的 HCA 到另一机架服务器 B 的 HCA 的 **RDMA Write** 包走一遍 Leaf 路径（假设子网已完成 SM 初始化）：包从 HCA 的 OSFP 光模块以光信号发出，经光纤进入源 IB Leaf 的某个下联端口 → Leaf 接收端口做链路层解码与 VCRC 校验、确认本 VL 缓冲空间足够（此前已通告给上游 FCP 额度）把包写入对应 VL 的入口缓冲 → 查该出方向映射的 `SL2VL` 表确定本跳 `VL`（写入帧的 VL 字段）→ 用 LRH 中的 **DLID 查 LFT** 得出唯一出端口（假设是通往某台 IB Spine 的上联口）→ 进入该上联端口的对应 VL 输出队列等待 VL Arbiter 调度 → 出端口发送引擎检查本端口在该 VL 上的剩余信用 `FCTBS + blocks ≤ FCCL`，**信用不够就在队列里等上游发来新 FCP**，够了才组帧发出并给本地 VCRC 重算签名 → 包到达 IB Spine，再由 Spine 查 LFT 转到目的 IB Leaf，目的 Leaf 同样查 LFT 把包从挂着 B 机 HCA 的下联口送出，B 的 HCA 收包验 ICRC、解 BTH 后 DMA 落显存。全程 IB Leaf 每包做的都是纳秒级硬件动作：信用块计数、SL2VL/LFT 查表、crossbar 交换与 VCRC 重算，**不查 IP、不改 LID、不需要询问 SM**。',
+          '「控制面慢速但关键」的工作则由 SM 与 SMA 在后台完成：SM（OpenSM 或 UFM 托管）先通过 VL15 / QP0 上的 Directed Route SMP 扫描全网拓扑，给每个 HCA 端口和交换机端口分配 LID、写入子网前缀与 P_Key、把端口状态从 `Down` 一路推到 `Active`；然后运行路由引擎（默认 `minhop`，或 `ftree` / `updn` / `lash`）算好全网任意 LID 之间的路径，用 SMP 把 LFT 表项逐块写进每台 IB Leaf 和 Spine 的交换 ASIC，同时下发 SL2VL 映射与 P_Key 分区表。只有等这些表项落地、端口进入 `Active`，HCA 才能把 QP 推进到可发包的 RTS 态跑业务。数据面与控制面的解耦带来了极高韧性：一旦 SM 进程暂时卡住，已经写进 Leaf ASIC 的 LFT 和已分配的 LID 不会凭空消失，存量 QP 流量照样线速转发；代价是**任何拓扑改动（插拔线缆、新增 HCA）都不会自动反映到旧 LFT 里**——新端口拿不到 LID，新链路进不了转发表，必须由 SM 重新扫描（sweep）刷新 LFT 才能恢复全网可达。',
+        ],
+      },
+      {
+        heading: '3. 在游戏里如何观察与动手实验',
+        bullets: [
+          '直接翻看 Leaf 的 LFT 表：顶栏「预设」载入「IB Fat-tree 集群」，点击一台 `IB Leaf`，在右侧「检查」Tab 找到「转发表 / 路由表」（副标题 `LFT (IB) · ECMP 下一跳`）：表里的 `Key` 就是目的 LID，`下一跳` 与 `详情` 给出出端口信息；点击任意一行可以直接跳到对应的物理链路检查视图。若表为空，该卡片里会出现「运行 SM 扫描下发 LFT」按钮，点一下即可触发扫描。',
+          '亲眼看到 SMP 管理包跑 VL15：确保当前没有正在跑的干扰流量或按 `Space` 慢看动画，按 `U` 触发一次 SM 扫描（约 3 秒）。在扫描进行中观察 3D 场景：会出现标注为 `SMP (VL15)` / `QP0 SMP` 的琥珀色管理小包（`SEM.sm = #fbbf24`），从管理起点（拓扑中的 SM 设备，没有 SM 设备时回退用 IB Spine/Leaf 作为可视化起点）沿着 IB 链路发向各台交换机和 HCA；同时开启右侧「协议栈」Tab 点击其中一颗管理包，看 LRH 的 `VL=15`、`DestQP=QP0` 等字段说明。',
+          '`ibstat` 前后对照：用「搭建」Tab「设备调色板」新加一台 `HCA / NIC` 并用 `ib` 链路（按 `2` 连线）接到这台 IB Leaf 的空余端口上，先运行 `ibstat`，观察新 HCA 端口 `LID=0xffff`（未分配）、`State` 处于非 Active 状态；随后按 `U` 或终端执行 `opensm` 等待约 3 秒扫描结束（事件流打印 `SUBNET UP`），再跑一次 `ibstat`，确认 `State: Active`、`Base lid` 变为非 0 有效值、`SM lid` 已写入，再跑「跨机 GDR 测试」验证新节点可达。',
+          '热力图「IB 信用」与「队列柱」看反压传导：发起一条跨机 `RDMA Write 压测`（或在「路由、拥塞与网络制式」勾选「多对一 Incast 攻击流」制造多打一拥塞），在顶栏「图层」里把链路热力图切到「IB 信用」并打开「队列柱」开关。点击一条拥塞的 Leaf 上联 `ib` 链路，右侧链路视图的「双向全双工通道」里会出现 IB 专属的 `信用剩余` 百分比——拥塞方向上信用百分比掉得越低，说明下游不给额度、本端口越发不出去；随后打开「IB CCA 注入限速」（或终端 `set ib-cca on`）观察队列深度回落。',
+          'IB Leaf 与 ETH Leaf 物理域互斥验证：在拓扑里放一台 `ETH Leaf`，尝试用连线模式 `2` 从 `IB Leaf` 拉线到 `ETH Leaf`，阅读拓扑拒绝理由（IB 端口不能直连以太网交换机、IB 交换机不转发以太网帧）。再试试把「流量」→「路由、拥塞与网络制式」顶部的网络传输制式切成 `RoCEv2`（物理链路仍是紫色 `ib`）：注意界面立即提示「物理链路介质仍需与制式匹配」，跑 `set fabric rocev2` 也会打印「严重警告：物理线缆介质与制式不匹配」——改回 `InfiniBand` 并 `U` 重扫即可恢复。',
+        ],
+      },
+      {
+        callout: {
+          tone: 'amber',
+          title: '误区：「IB 不会丢包，所以 IB Leaf 永远不会堵」——无丢包 ≠ 无拥塞',
+          text: '信用流控只是保证接收缓冲不溢出、包不因队列满被丢弃，它**完全不管公平与延迟**：当 8 个输入端口同时向一个 400G 出端口灌流量时，超出的流量照样在输出队列里排成长龙，信用一耗尽就逐跳向上游按住发送端，把拥塞扩散到本来不相干的源端口上（队头阻塞与慢流尾延迟）。此外 IB Leaf 不是靠 MAC 自学习转发，LFT 必须由 SM 下发——没有运行 SM 的 IB 网络，链路物理指示灯可能是亮的（Link Up），但 `ibstat` 端口状态停在 `Init`、`lid=0xffff`，跨机 RDMA 根本发不出去。',
+        },
+        bullets: [
+          '常见误判 ①：把 LID 当成以太网 MAC 或 IP——LID 只有 16-bit、仅在当前子网内有效、由 SM 分配且重配可变，跨子网通信要靠 GRH 的 GID 与 IB Router。',
+          '常见误判 ②：以为开了 SL（比如 `NCCL_IB_SL`）就自动做了流量隔离——SL 只是端到端标签，真正给缓冲隔离的是逐跳映射到的 VL；多个 SL 映射到同一 VL 仍然共享同一个队列。',
+          '常见误判 ③：把 VL15 当普通业务通道用——VL15 + QP0 专属于子网管理 SMP，不受普通 VL 信用约束，业务 RDMA 走 VL0–VL14 的数据 VL。',
+        ],
+      },
+    ],
+    sources: [
+      {
+        label: 'InfiniBand Trade Association（IBTA）官方站',
+        url: 'https://www.infinibandta.org/',
+        note: '查阅 IBTA Specification：Link Layer（LRH/VCRC）、VL/Credit Flow Control（FCP/FCCL）与 Subnet Management（LFT/SMP）卷册',
+      },
+      {
+        label: 'NVIDIA Networking 官方文档门户',
+        url: 'https://docs.nvidia.com/networking/',
+        note: '检索关键词：InfiniBand Switch（Quantum-2 / Quantum-X800）、UFM、Subnet Manager、InfiniBand Congestion Control',
+      },
+      {
+        label: 'NVIDIA 官方文档门户',
+        url: 'https://docs.nvidia.com/',
+        note: '检索关键词：Introduction to InfiniBand 白皮书、OpenSM 路由引擎与 SL2VL QoS',
+      },
+    ],
+  },
+  {
+    id: 'hw-ib-spine',
+    category: '硬件图鉴',
+    title: 'InfiniBand Spine 核心交换机',
+    subtitle: '高基数 Clos 骨干、多路径/Up-Down 无死锁路由、故障域边界与 SHARP 聚合树',
+    tags: ['IB Spine', '核心交换机', 'InfiniBand', 'Clos', 'Fat-tree', 'SHARP', '自适应路由'],
+    related: ['infiniband', 'topology', 'routing', 'hw-ib-leaf', 'nccl'],
+    blocks: [
+      {
+        heading: '速览：定位与典型参考量级',
+        specs: [
+          {
+            label: '网络层级',
+            value: '骨干核心层',
+            hint: '连接各 Leaf 上联口，承担跨 Leaf 任意到任意流量',
+          },
+          {
+            label: '端口参考速率',
+            value: '400G / 800G',
+            hint: 'NDR 400G 主力、XDR 800G 新一代参考量级',
+          },
+          {
+            label: '路由机制',
+            value: 'LFT + AR 多路径',
+            hint: '目的 LID 查表，配合自适应路由绕开热点',
+          },
+          {
+            label: '特色卸载',
+            value: 'SHARP 在网归约',
+            hint: '聚合树通常在 Spine/汇聚层设根节点',
+          },
+        ],
+        paragraphs: [
+          'IB Spine（核心/脊交换机）是 InfiniBand Clos 网络的「十字路口总枢纽」：服务器之间只要不在同一台 Leaf 下，跨机流量几乎都要爬到 Spine 再走下。因此 Spine 层的总带宽、端口基数、路由规划与 SHARP 聚合能力，直接决定了整个集群「跨 Leaf 对分带宽」和「全局集合通信」的天花板。速率为行业典型参考量级，游戏内数值以链路 `speedGbps` 与拓扑收敛参数为准。',
+        ],
+      },
+      {
+        figure: 'hw-ib-spine',
+        caption: '图：IB Spine 高层核心交换机——更高密度多排 OSFP 端口矩阵（插满紫色光模块或上联光纤）、成排紫色状态 LED 与左侧 OLED 管理屏，向下连接各台 Leaf 的上行口。',
+        paragraphs: [
+          '在 3D 场景里，`ibSpine` 和 `ibLeaf` 长得像是「同一个家族的大家伙」：深色金属机架式机箱、密集的多排 OSFP 端口笼、紫色光模块拉环与紫色指示灯、左侧的管理口与小 OLED 屏。区分它们主要看**位置与接线关系**：Spine 摆在网络拓扑更高的一层（3D 场景里通常在 Leaf 的后方/上方远处），它的端口几乎不直接连服务器 HCA，而是向下呈扇形连接几十台 `IB Leaf` 的上联口；而 Leaf 的线往下扎向各个服务器的 HCA。点选一台 `ibSpine`，「检查」Tab 的角色标签写的是 `InfiniBand 脊交换机（LFT / 自适应路由核心）`。',
+          '在大型机架预设（如「IB Fat-tree 集群」）中，你会看到从每台 Leaf 伸出多条紫色光纤汇聚到一排 Spine 设备上，形成一个全互联的交叉网状结构——这就是 Clos 骨干的典型几何形状。',
+        ],
+      },
+      {
+        heading: '1. 内部结构与关键部件',
+        bullets: [
+          '`Spine 核心层角色与非阻塞 Clos 骨干`：Spine 的首要任务是把不同 Leaf 下的流量无损汇聚并分发出去，让任意两台服务器之间都能以接近线速通信。在标准两层 Clos 里，每台 Leaf 都有一条链路连到每一台 Spine：源 Leaf 收到跨 Leaf 包后任选一台可达 Spine 上行，Spine 再转发到目的 Leaf（Leaf → Spine → Leaf 共 3 个交换机跳）。要达到 **1:1 非阻塞收敛**，每台 Leaf 的上联总带宽必须等于下联服务器端口的总带宽，因此需要的 Spine 数量 `S` 必须满足每台 Leaf 的上联口数（典型 `r` 口交换机在 1:1 下用 `r/2` 口接服务器、`r/2` 口上联，配 `S = r/2` 台 Spine 全互联）。',
+          '`高基数端口与 400G NDR / 800G XDR 物理层`：核心交换机必须接入尽可能多的 Leaf，因此端口基数（radix）和单端口速率远高于普通设备：主流 Quantum-2 平台为 **400G NDR**（单端口 4×100G SerDes，即 NDR 单 lane 100G 量级），新一代 Quantum-X800 平台为 **800G XDR**（单逻辑端口 4×200G SerDes 量级）。这里有个实物布线细节极易看错：以 NVIDIA Quantum-X800 Q3400-RA 官方规格作参考，前面板是 **72 个物理 OSFP 笼位**，但通过双端口 breakout 支持 **144 个逻辑 XDR 800G 端口**（双向聚合吞吐 115.2 Tb/s = 144×800G）——**物理笼子数不等于逻辑端口数**。游戏「搭建」Tab 重建骨干时可选 `200 / 400 / 800 Gb/s` 的 `Fabric 链路速率` 模拟这一代际带宽量级。',
+          '`多路径路由：IB 自适应路由（AR）与多 LID / LMC 分流`：在 Clos 里，源 Leaf 到目的 Leaf 之间有多台 Spine 提供了多条等价路径。IB 提供两层分流手段：① **基于路由表的多路径配置**——SM 路由引擎（`minhop` 或 LMC 多 LID 分配）在计算 LFT 时让同一目的 LID 的不同源或不同 LID 别名映射到不同出端口，或结合 LMC 让一个端口拥有多个 LID 引导流量走不同 Spine；② **IB 自适应路由（Adaptive Routing, AR）**——交换机实时监测本机各候选上行/下行出端口的队列拥塞状态，动态把包或突发流量切到当前最空闲的路径上，遇到慢链/热点能自动绕行。注意 NCCL 官方默认值：环境变量 `NCCL_IB_ADAPTIVE_ROUTING` 在 **IB 网络默认是开启（1）**的，而在 **RoCE 网络默认关闭（0）**，且需要 SL 配置支持；AR 分流可能引入包级乱序，依赖 HCA 的乱序吸收/重排能力配合。',
+          '`Fat-tree 上下行规则（Up*/Down*）与无死锁约束`：在多级 IB 网络里，如果路由允许包「先下行再上行、反复横跳」，缓冲与信用依赖图就可能出现环（Cyclic Buffer Dependency, CBD）——A 交换机占着 B 需要的缓冲等 B，B 又占着 C 的缓冲等 C，形成即使撤掉源头也解不开的死锁。`Up*/Down*`（上行-下行）路由约束强制包在树形 Clos 里**先沿上行方向爬到某个共同祖先（Spine/Aggregation），之后严格沿下行方向到达目的 Leaf**，单调的方向变化杜绝了循环等待。OpenSM 可选的路由引擎包括默认的 `minhop`（最小跳数优先）、`updn`、`ftree`（胖树无死锁路由）、`lash` 等；在生产网上强行走捷径破坏 Up/Down 单调性，是引发 IB 信用环死锁的经典人祸。',
+          '`Spine 与 Leaf 的故障域完全不同`：一台接入 Leaf 宕机（或被禁用），影响范围被限制在**挂在它下面的那些服务器/轨道**上——它们要么彻底断网，要么通过多平面冗余 NIC 切到另一平面，集群其他部分基本无感；但**一台 Spine 宕机**，所有 Leaf 都失去一条到全局核心的路径：如果剩余带宽还够，流量会绕行到其余 Spine 上、瞬间抬高其他上联链路利用率（等效收敛比从 1:1 恶化成 `(S-1):S` 的超订）；如果拓扑路由没有自动绕开故障点或 SM 未及时重扫，跨 Leaf 的新流甚至会直接不可达。在 IB 中，端口断开触发 Trap 通知 SM，或由 SM 周期性 sweep（默认 10 秒）发现拓扑变化后重算并下发新 LFT——收敛速度取决于 SM 拓扑感知与重路由速度，而不是以太网式的 BGP 收敛。',
+          '`SHARP 聚合树与 Fabric 级拥塞反压`：InfiniBand 独家的 **SHARP（Scalable Hierarchical Aggregation and Reduction Protocol）在网计算**通常把 **Aggregation Tree（聚合树）的 Root（根节点）部署在 Spine 层（或最顶层 Aggregation 交换机）**，根下挂各个 Leaf 交换机的 Aggregation Node（AN）作为枝干/叶子聚合点（由 `sharp_am` Aggregation Manager 负责建树、分配树资源并配置交换机内的 SHARP 引擎）。执行 AllReduce 时，各 Leaf AN 先收齐本叶服务器的 partial 做本地求和，再把部分和沿聚合树上传到 Spine Root 做全局归约，Root 算出最终结果后沿树下行广播分发——原本要在网络上反复穿梭求和的 `N` 份数据在枝干上被逐级合并成 1 份。但普通流量若缺乏调度，多个 Leaf 的上联同时把流量灌向 Spine 的同一条下行链路，就会形成 **Fabric 级（网络核心内部）拥塞**：这种拥塞不像单台 Leaf 出口热点只影响局部，它会通过 IB 信用耗尽沿「Spine 出口 → Spine 入口队列满 → 停止给各 Leaf 发 FCP → Leaf 上联堵死 → Leaf 反过来给源 HCA 断信用」的链条向上蔓延，拖慢全网多条流（配合 IB CCA / CCTI 源端降速才能治本）。',
+        ],
+      },
+      {
+        heading: '2. 数据面与控制面：数据如何流过它',
+        paragraphs: [
+          '以一次跨 Leaf 的普通 Ring AllReduce 数据块过 Spine 的旅程为例：源服务器 HCA 在拿到上联链路的信用后把数据帧发给源 Leaf → 源 Leaf 查 LFT，看到目的 LID 需要从某个上联口（比如连到 Spine-2 的端口）转出，在源 Leaf 的上联 VL 队列拿到前往 Spine-2 链路的信用后发出 → 光信号跨机柜进入 **Spine-2** 的某个入端口 → Spine 芯片校验 VCRC、按本端口 SL2VL 映射分配 VL 缓冲 → 用包的 `DLID` 在 Spine 自己的 **LFT** 里查出连向「目的 Leaf」的那个特定出端口（如果开启了 AR 自适应路由，还会参考各候选端口实时队列状态辅助选择最优等价出口）→ 在 Spine 出口等待目的方向的链路信用（若目的 Leaf 入口因拥塞扣住信用，包就留在 Spine 的这个出口队列里排队）→ 一旦拿到信用立即发给目的 Leaf → 目的 Leaf 查自己的 LFT 从对应服务器下联口转给目的 HCA。在这条普通转发旅程里，Spine **只做一件事：按 DLID 查表 + 交换转发 + 信用流控**，不修改包内业务地址（LID 不变），不在乎这个包是哪个 QP 发的（除了按 SL/VL 和路由规则处理）。如果是启用了 **SHARP** 的集合流量，Spine 的角色则从「搬运工」升级为「算术工厂」：它的 AN 引擎把各 Leaf 上传的 partial 在芯片内相加归约成一份，再写多播分发回各 Leaf，数据面物理字节数因此大幅减少。',
+          '控制面在 Spine 上铺设的则是「地图与交通规则」：Master SM（或其 Standby 接管者）周期/事件驱动地发现全网 Spine–Leaf 连边、端口速率与状态，运行 `minhop` / `ftree` / `updn` 路由引擎算出所有 `(源 LID → 目的 LID)` 经过每台 Spine 时该走哪个出端口（以及是否启用多路径/AR），再把每台 Spine 的 LFT 表项通过 SMP 下发写入硬件；QoS 开启时还要下发各端口的 SL2VL 表与 VL 仲裁权重；IB 拥塞管理开启时下发 CCT/CCTI 参数与 FECN 阈值。对于 SHARP，控制面还多一个角色——**Aggregation Manager（sharp_am）**：它不跑在数据包转发路径上，而是负责把物理拓扑映射成多棵逻辑聚合树、选定 Spine 层的树 Root 位置、给每棵树分配合适的组播/树 ID，并通过管理接口配置每台相关 IB 交换机内部的 Aggregation Node 参与哪棵树。当 Spine 链路故障或带宽降级时，存量已建立且路径完好的连接继续跑；受影响路径的新建连接必须等 SM 重算 LFT（以及 SHARP AM 必要时重构聚合树）后才能恢复正常性能。',
+        ],
+      },
+      {
+        heading: '3. 在游戏里如何观察与动手实验',
+        bullets: [
+          '收敛比 1:1 vs 4:1 一键生成对比：左侧「搭建」Tab 找到「骨干拓扑一键构建」，`交换骨干模式` 选 `标准 Clos / Fat-tree` 或 `轨道优化 Rail-Clos`，`Fabric 链路速率` 选 `400 Gb/s`。先把 `收敛比 (下行:上行)` 设为 `1 : 1 非阻塞` 点「在当前服务器上生成 / 重建骨干」（系统会自动触发一次 SM 扫描），启动「流量」Tab 的「跨机 GDR 测试」或 `Ring` 集合通信记下「有效 Goodput」/ `busbw`；再改成 `4 : 1 高收敛` 重建骨干，观察 Spine 数量减少、跨 Leaf 带宽被砍到四分之一量级后的指标变化。',
+          'Spine 宕机 vs Leaf 宕机爆炸半径实验：在全互联 IB 拓扑下持续跑着跨机流量，点选一台 `ibSpine` 按 `F` 聚焦，在右侧「检查」Tab 的「故障注入实验室」点「禁用该设备」：观察剩余 Spine 上联链路在顶栏「图层」热力图「链路利用率」下迅速变红、集合通信吞吐下跌；点「恢复启用设备」恢复后，改选一台 `ibLeaf` 点「禁用该设备」对比——它下联的服务器受影响，但不挂这台 Leaf 的其他服务器之间若仍有完整 Spine 路径则相对安然。注意禁用/启用设备属于结构变更，若事件流提示 LFT 与拓扑不同步，按 `U` 重新运行 SM 下发新转发表。',
+          'Spine 半速上行（Fail-slow）揪凶与诊断扫描：选中一条 Leaf 到 Spine 的上联 `ib` 链路，在右侧链路检查视图的「链路健康度与故障注入」里点击 `50% Fail-slow`（链路状态仍显示 `up`，但 `health` 掉到 50%、「当前单向有效速率」减半）。此时跑 `nccl-tests` 或观察集合 `step 实测` 明显变慢，接着按反引号键开终端运行 `ibdiagnet`（也可点顶栏「图层」底部的「运行诊断扫描」按钮）生成诊断报告定位健康度异常链路；定位后点链路视图上的 `100% 正常` 恢复。',
+          'SHARP 在网归约对比 Ring：在支持 SHARP 的 IB 拓扑（如「IB Fat-tree 集群」预设或自建带 SHARP 能力的 IB 交换机）中，左侧「流量」→「NCCL 集合通信」先以算法 `Ring` 跑 `256 MB` 消息，记下 `algbw`、`busbw` 与「线速 wire」；然后勾选「IB SHARP 卸载」（`policy.sharp`）、算法切到 `SHARP` 再点「启动集合通信」（也可在终端跑 `set sharp on` 后配合集合测试）。对比 `wire` 是否大幅低于 Ring 的线上字节，并选中 Spine 观察 3D 上汇聚/分发的动画特效。若返回提示硬件不支持，检查设备 `sharpCapable` 与制式是否为 `ib`。',
+          '自适应路由（AR）与 E-ECMP 思路对照：在「路由、拥塞与网络制式」区把路由模式在 `ECMP` 与 `自适应路由`（对应 `policy.routing = adaptive`）之间切换，同时开关「分层独立 Hash Seed」（`hashSeedPerTier`），点「一键 A/B 对比」→「路由策略」查看弹出的基准测试表（对比各策略的 `busbw` 与 `wire`）。终端可执行 `nccl env` 查看当前拓扑/策略映射出的 `NCCL_IB_ADAPTIVE_ROUTING` 等环境变量参考值。',
+        ],
+      },
+      {
+        callout: {
+          tone: 'red',
+          title: '误区：「Clos 有 Spine 多路径，所以挂一条 Spine 上行线或一台 Spine 完全无所谓」',
+          text: '多路径冗余只在「带宽有富余 + 路由确实避开故障」时成立。在 1:1 全互联 Clos 中，每台 Leaf 只留 `r/2` 条上联，挂掉 1 台 Spine 就等于所有 Leaf 集体少了 `1/S` 的上行容量——跨 Leaf 的集合通信 `busbw` 立刻掉一档。更严重的是，IB 的转发表 LFT 由 SM 静态/半静态预计算下发：如果只是链路坏了而没有触发 SM 重扫更新 LFT，旧 LFT 里的表项仍指向已经不通的端口，包会照样往黑洞里送。另外记住 IB SHARP 是 InfiniBand 专属能力，别指望搬到 RoCE 交换机上用。',
+        },
+        bullets: [
+          '常见误判 ①：把「72 个 OSFP 物理笼子」当成「72 个 800G 逻辑口」——像 Q3400 这类双口 OSFP 设计靠 breakout 拆出 144 个逻辑 800G 端口，数端口必须看逻辑端口定义。',
+          '常见误判 ②：以为 IB 自适应路由开启后就不需要无死锁路由设计——基础转发表与信用依赖若形成循环缓冲依赖（CBD），盲目选路一样会触发自锁。',
+          '常见误判 ③：看到 Spine 队列堆积就只会怪交换机——Spine 拥塞多半是多个 Leaf 超订涌入同一目的 Leaf（incast）或哈希/路由集中导致的，根源常在流量矩阵与 Leaf 上联分配。',
+        ],
+      },
+    ],
+    sources: [
+      {
+        label: 'NVIDIA Networking 官方文档门户',
+        url: 'https://docs.nvidia.com/networking/',
+        note: '检索关键词：Quantum-2 NDR、Quantum-X800 XDR（Q3400 72 OSFP / 144 ports）、SHARP Aggregation Manager、Adaptive Routing',
+      },
+      {
+        label: 'InfiniBand Trade Association（IBTA）官方站',
+        url: 'https://www.infinibandta.org/',
+        note: 'IBTA 规范：Subnet Management（Trap/Sweep/LFT）、QoS/SL-VL 与路由相关章节',
+      },
+      {
+        label: 'NVIDIA NCCL 官方文档入口',
+        url: 'https://docs.nvidia.com/deeplearning/nccl/',
+        note: '查阅 Environment Variables：NCCL_IB_ADAPTIVE_ROUTING、NCCL_COLLNET_ENABLE、NCCL_IB_SL',
+      },
+    ],
+  },
+  {
+    id: 'hw-eth-leaf',
+    category: '硬件图鉴',
+    title: '以太网 / RoCE Leaf 接入交换机',
+    subtitle: 'L3 以太网转发与 RDMA 无损承载叠加：DSCP 映射、PFC、ECN 与 GID',
+    tags: ['RoCE', '接入交换机', 'PFC', 'ECN', 'DSCP', 'GID', 'CNP'],
+    related: ['roce', 'congestion', 'hw-nic', 'hw-eth-spine', 'verbs'],
+    blocks: [
+      {
+        heading: '速览：定位与典型参考量级',
+        specs: [
+          {
+            label: '承载制式',
+            value: 'RoCEv2（UDP 4791）',
+            hint: '把 RDMA BTH 封装进 IP/UDP 跨三层转发',
+          },
+          {
+            label: '防丢兜底',
+            value: 'PFC（802.1Qbb）',
+            hint: '按优先级发暂停帧，逐跳反压不跨桥转发',
+          },
+          {
+            label: '拥塞主调',
+            value: 'ECN → CNP → DCQCN',
+            hint: '出口标 CE、收端发 CNP、源端硬件降速',
+          },
+          {
+            label: '端口参考速率',
+            value: '400G / 800G 级',
+            hint: 'Spectrum 系列以太网主流端口参考量级',
+          },
+        ],
+        paragraphs: [
+          'RoCE 以太网 Leaf（接入交换机 / ToR）承担着「用开放以太网跑 RDMA」的双重要求：底层按普通以太网 MAC 和三层 IP 包做转发（没有 IB 的 SM 和 LID），上层又必须给对丢包极其敏感的 RDMA 流量提供浅队列、低丢包甚至无损的运行环境。这靠的不是单一魔法开关，而是 DSCP/优先级映射、PFC 兜底与 ECN/DCQCN 主动降速的配合。',
+        ],
+      },
+      {
+        figure: 'hw-eth-leaf',
+        caption: '图：RoCE 以太网 Leaf 机架交换机——深色金属机身、多排 OSFP 端口笼（插蓝色系拉环光模块）、天青/蓝色链路 LED 与左侧管理口和 OLED 屏（与紫色 IB Leaf 区分）。',
+        paragraphs: [
+          '在 3D 场景中，`ethLeaf` 和 `ibLeaf` 都是机架式金属交换机造型：多排银色 OSFP 端口笼、左侧的管理网口和小 OLED 显示屏。但颜色编码把它们彻底分开：**RoCE 以太网 Leaf 的链路指示灯是天青/蓝色，光模块拉环也是蓝色系**（对应 `SEM.eth = #38bdf8`），从它连向服务器 HCA 的线缆和飞行数据块也是蓝色的 `eth` 介质；而 IB Leaf 是紫色 LED、紫拉环、紫色 `ib` 介质。',
+          '把「机箱顶盖」关掉可以看到服务器里连出来的 HCA 拉的是蓝色网口线进这台 Leaf。点选一台 `ethLeaf`，右侧「检查」Tab 的角色标签会写 `以太网叶交换机（RoCEv2 L3 ECMP / PFC / ECN）`——注意这里的「L3」二字：RoCEv2 可以在普通三层 IP 网络里跨子网转发，不像 IB 普通交换机那样只在单一子网里查 LID。',
+        ],
+      },
+      {
+        heading: '1. 内部结构与关键部件',
+        bullets: [
+          '`IP/以太网转发 + RDMA 承载的两层叠加`：以主流 **RoCEv2** 为例，线上帧格式是 `Ethernet → IPv4/IPv6 → UDP(目的端口固定 4791) → BTH(12B) → [扩展头] → Payload → ICRC → FCS`（注意 UDP 后**没有** 40B 的 GRH 头！）。Leaf 作为三层交换机看到的是一个普通 IP 包：它按目的 IP 查路由/FIB 或 ECMP 表选下一跳，**重写外层目的/源 MAC、把 IP TTL（或 IPv6 Hop Limit）减 1 并重算 IP Header Checksum、重算以太网 FCS**。这之所以能安全进行而不破坏 RDMA 完整性校验，是因为 RoCEv2 的 `ICRC` 在计算时把 `ToS(含 DSCP/ECN)`、`TTL`、`Header Checksum` 和 `UDP Checksum` 统一按全 1 处理——中间改 ECN、减 TTL 都不会算坏 ICRC。RoCE Leaf **没有 SM、不分配 LID（LID=0）、收到目的 QP0 的管理包直接丢弃**，也不会去维护 QP 状态机。',
+          '`DSCP ↔ SP ↔ 优先级队列映射链`：RDMA 流量进 Leaf 后第一件事是「站队」。RoCEv2 用 IP 头 ToS 字节的高 6 位 `DSCP`（0–63）表达优先级意图（完整字节 `traffic_class = (DSCP << 2) | ECN`，例如 NVIDIA 经典配置 DSCP 26 加 ECT(0)=2 得到 `106`）。交换机按 `trust` 模式（`dscp` 查 DSCP→优先级表，或 `pcp` 查 VLAN 802.1p 优先级位）把包归入一个 **Switch Priority（SP，0–7）**，再由 SP 映射到两类内部队列资源：入口侧映射到 **PG（Priority Group，优先级缓冲组）**——这是 **PFC 水线**监控的地方；出口侧映射到 **TC（Traffic Class，出口队列）**——这里做 ETS 权重或 Strict Priority 严格优先级调度，同时挂载 **ECN 阈值**。游戏里的 `policy.dscp`（DSCP 值）、`policy.pfcPriority`（PFC 作用的无损优先级队列）与 `policy.cnpPriority`（CNP 包走的优先级）就是这条链路的旋钮；常见断链是网卡发了 DSCP 26 但交换机没做 DSCP→SP3 映射或 `trust` 设成了 `pcp`（无 VLAN 帧没有 PCP），包全掉进不开 PFC 的默认队列。',
+          '`PFC（IEEE 802.1Qbb）按优先级暂停与 XOFF/XON 水线`：当 Leaf 的某个入口优先级缓冲组（PG）占用量涨到 **XOFF** 阈值（对应 `policy.xoffMb`）时，它会向**直连的上游邻居端口**发一帧 PFC Pause 帧——这是一种 64B 的二层 MAC Control 帧（目的 MAC `01:80:C2:00:00:01`、EtherType `0x8808`、Opcode `0x0101`），里面用 8 个 `time[n]` 字段分别指定优先级 `0–7` 暂停多少个 **quantum**（1 quantum = 512 bit 发送时间，在 400G 下约 1.28 ns，`time[n]=0` 代表立即恢复的 XON）。等入口占用回落到 **XON**（`policy.xonMb`）以下时发送 `time=0` 解除暂停，XOFF 与 XON 之间的差值形成迟滞区间防止频繁抖动开关。**PFC 的关键性质：① 按「端口 + 优先级」暂停，同一端口可以停优先级 3 同时放行优先级 6；② 目的 MAC 是保留组播地址，交换机绝不把 PFC 帧转发到下一跳**——它只能让隔壁那台设备停嘴，邻居感受到拥塞后缓冲自己涨满再向上发自己的 PFC，逐跳接力；③ PFC 是事后反压不是端到端流控，所以入口必须在 XOFF 之上预留 **Headroom（余量缓冲）** 来装下「发出 Pause → 上游真正停嘴」这段延迟里已经在途飞过来的数据包。',
+          '`ECN → CNP → 源端 DCQCN 降速闭环`：比 PFC 更早介入、负责把队列压浅的才是主调。在 Leaf 的**出口队列（egress queue）**上，RED-ECN 算法监控排队长度：低于 `kminMb` 不标，处于 `kminMb` 与 `kmaxMb` 之间时按 `((q−kmin)/(kmax−kmin))×pmax` 的概率把 IP 头 ECN 两位改成 **CE(11)**（`policy.pmax` 是达到 kmax 时的最大标记概率），高于 `kmaxMb` 按 `pmax` 概率标记——**标 CE 不是丢包，包继续正常发给接收端**（只有队列彻底塞满才会丢包，ECN 救不了真满）。接收端 HCA（Notification Point，NP）收到 CE 包后，按最小间隔（`cnpIntervalUs`）向这条流的发送端 HCA 回发 **CNP（Congestion Notification Packet，BTH OpCode = 0x81）**；CNP 走独立高优先级（`cnpPriority`，经典配置优先级 6 映射 Strict TC6，且**不对 CNP 优先级开 PFC**）以免被拥塞反压卡住。源端 HCA（Reaction Point，RP）收到 CNP 后执行 **DCQCN** 降速：记下目标速率 `RT = RC`，按 `RC = RC × (1 − α/2)` 乘性降速并定期更新平滑系数 `α`（`policy.gAlpha`，经典值 `1/256`），随后按 Timer 与 ByteCounter 双驱动做快速恢复、加性增与超增，把注入速率压回瓶颈容量。工程调参牢记次序原则 **Kmin < Kmax < Xon < Xoff**——让 ECN 在队列尚浅时先触发，PFC 只在高水位兜底（注意严格说 Kmin/Kmax 在出口队列、XON/XOFF 在入口 PG，二者计量位置不同不能当完全同一把尺上的字节刻度）。',
+          '`只开 PFC 不开 ECN 的风险：HoL、拥塞扩散与 Storm/Deadlock`：PFC 只认端口优先级、不认「哪条流制造了拥塞」。如果不开 ECN/DCQCN 做主动降速，多条入端口流量挤爆一个出口时，Leaf 入口 PG 会长期压在 XOFF 水位反复发 Pause：① **队头阻塞（HoL）与拥塞扩散（Congestion Spreading）**——某入端口里有去健康目的地的包排在去热点目的地的包后面，或上游入口共享缓冲被一条堵死的输出拖满，反压像树一样一级级向全网蔓延；② **Victim Flow（受害者流）**——与瓶颈毫不相干的其他服务器流量因为路径上经过了被 Pause 的优先级而平白降速。极端情况下还有两种灾难：**PFC Storm**（暂停帧风暴，不需要环路：比如某坏 NIC 收包流水线 bug 死住不停发 Pause，扇出把整片网络按停）与 **PFC Deadlock**（死锁：交换机之间形成**循环缓冲依赖 CBD** 且互相等对方释放缓冲，严格 0 转发，即使源头停流也**不会自愈**，只能靠 PFC Watchdog 超时后故意丢包打破无损来救场；环路路由、故障瞬态重路由或未知单播洪泛进 lossless 类都是常见诱因）。既然 PFC 这么危险为什么还要留着它？因为 DCQCN 新流是**线速起跑、没有 TCP 慢启动**，第一个反馈 RTT 内多对一 incast 洪峰必须靠 PFC 兜底防丢！所以正解是「PFC 兜底 + ECN/DCQCN 主调」，同时让普通 TCP/存储流量走独立**不开 PFC** 的优先级队列。',
+          '`VLAN / VXLAN 与 RoCE GID 的关系`：带 VLAN Tag（`EtherType 0x8100`）的二层帧里有 3 位 `PCP` 优先级与 12 位 `VID` 网段号；在 RoCE v1（纯二层以太网帧，内层 EtherType `0x8915`、后接 40B GRH，**没有 IP 头所以不能用 IP DSCP/ECN 也不能跨普通 L3 路由器**）中 `PCP = SL & 7`；在 RoCEv2 中 PCP 通常由 VLAN/SL 映射决定，主流三层无损设计更常直接 `trust dscp`。**VXLAN** 是另一层网络虚拟化封装（把以太网帧包进 UDP `dport=4789` 穿越三层 Underlay 组建大二层 overlay），游戏中未模拟 VXLAN 隧道封装，但在真机混跑时 VXLAN 外层 IP 头若未继承内层 DSCP/ECN 会破坏无损映射。**RoCE 的 GID（Global ID）**则是 verbs 层面给网卡端口分配的全局地址：在 RoCEv2 下由 IPv4/IPv6 地址映射生成（IPv4 常映射成 IPv4-mapped 形式 `::ffff:a.b.c.d`，IPv6 直接用对应地址），写在网卡驱动的 GID 表里并带一个类型字段（`RoCE v1` 还是 `RoCE v2`）。建 QP 时 `ah_attr.grh.sgid_index` 选的就是这个 **GID 表索引（GID index）**——选错成 v1 项或 IPv6 link-local（`fe80::`）项，QP 封装出来的包格式或目的地址就不对了。',
+        ],
+      },
+      {
+        heading: '2. 数据面与控制面：数据如何流过它',
+        paragraphs: [
+          '拿一条从 RoCE 服务器 A 发往服务器 B 的 RoCEv2 `RDMA_WRITE` 包，和它在 IB Leaf 里的遭遇做对照：包从 A 的网卡（源 HCA 按 QP 的 `sgid_index` 选定本地 IPv4 源地址，生成 UDP `sport` 作为流熵，填 `dport=4791` 与 BTH.DestQP）发出进入 RoCE Leaf 入口端口 → **以太网 FCS 校验**、剥掉旧外层头信息（更新端口统计）→ 按 IP 头 `ToS` 里的 `DSCP`（在 trust dscp 模式下）映射到 `SP` 再映射到**入口 PG 和出口 TC**，计入该入口 PG 的字节占用（若此时 PG 占用超过 `xoffMb` 且 PFC 开启，Leaf 就会向 A 发 PFC Pause）→ 按目的 IP 查 L3 路由/ECMP 表选出上联口（若只有一条直连目的或走 Spine 则由路由/哈希决定下一跳）→ 在选定**出口队列 TC** 中排队，此时检查队列深度是否落入 `[kminMb, kmaxMb]`，若落入则按概率把 IP ECN 标记为 `CE`（若开关 `ecnEnabled` 开着）→ 重写目的 MAC 为本跳下一跳（Spine 或目的 Leaf）的 MAC、源 MAC 为本 Leaf 端口 MAC、TTL 减 1、重算 IP Header Checksum 与 FCS 后从 OSFP 口发出 → 经 Spine 到目的 Leaf 重复「查 IP 路由、重写 MAC、TTL-1、查队列 ECN/入口 PG PFC」→ 抵达 B 的网卡，B 的 HCA 验 FCS/ICRC、看 ECN 是否为 `CE`（若是则生成 CNP 发回 A 的网卡给对应 QP 降速）、查 BTH.DestQP 把 payload 经 PCIe 写进 GPU。对比 **IB Leaf** 的旅程可以一眼看清本质差异：IB Leaf 只查 `DLID → LFT`，**不改源目地址（LID 不变）**、用逐 VL **信用额度**事前拦截发包、每跳重算 **VCRC**；RoCE Leaf 查的是 **目的 IP → 路由/ECMP**，**每跳都改外层 MAC、减 TTL**，用 **PFC（入口 PG）+ ECN（出口 TC）事后/事中反压**，外层 FCS 每跳重算而内层 **ICRC 端到端不变**。',
+          '那这台 Leaf 上的「数据面」与「控制面」分别是谁在干活？**数据面（每个包都在做的微秒/纳秒级硬件动作）**：入口 MAC/PHY 收包与 FCS 校验、DSCP/PCP 到 SP/PG/TC 的查表分类、入口 PG 计数器更新与 XOFF/XON 阈值比较器（触发 PFC 状态机）、L3 最长前缀匹配（LPM）或 ECMP 哈希选下一跳、出口队列 RED 随机数与 CE 标记位翻转、队列调度器（Strict Priority / DWRR）出队、MAC 重写与 TTL 递减以及新 FCS 计算。**控制面（慢速但决定能不能通、往哪走、按什么规则限速的动作）**：在 RoCE 网络里**没有 SM**，取而代之的是 IP 网络的邻居与路由协议——ARP/NDP 解析下一跳 IP 对应的 MAC 地址（或用 EVPN/BGP/静态路由下发 FIB 与 ECMP 成员组），运维侧（或 Cumulus/SONiC 的 `nv show qos` / `mlnx_qos` 配置体系）设定 `trust dscp` 映射表、每个优先级的 PFC 使能开关、PFC 缓冲区 `xoff/xon` 与 Headroom 水线、ECN `kmin/kmax/pmax` 与 CNP 队列映射；端侧则由 **RDMA-CM**（`rdma_resolve_addr → rdma_resolve_route → rdma_connect/accept`）或应用手动 AV 负责把本地 GID/IP、对端 IP（DGID）与 `sgid_index` 解析好交给 QP。控制面把 FIB 与 QoS 模板一配好，Leaf 的 ASIC 就在数据面按这套规则全速转发，哪怕配置 DHCP/BGP 的控制进程短暂重启，已下发到 ASIC 的转发表照样转发流量。',
+        ],
+      },
+      {
+        heading: '3. 在游戏里如何观察与动手实验',
+        bullets: [
+          '三个 QoS 预设按钮做现场对照（第 4 关核心玩法）：顶栏「预设」载入「8 机 Rail 集群」（或进入第 4 关「在无损与公平之间走钢丝」），确认传输制式为 `RoCEv2` 且物理链路是蓝色 `eth` 介质。打开左侧「流量」→「路由、拥塞与网络制式」：先点预设「仅 PFC 无损（无 ECN）」（自动关掉 ECN 和 CC），勾选底部的「多对一 Incast 攻击流」或跑几条 `RDMA Write 压测` 观察热点队列与 PFC 暂停频率；再点「PFC 兜底 + ECN/DCQCN 主调」（自动设 `kmin=1, kmax=8, xoff=20, xon=10` 并开 ECN/CC）对比稳态队列深度和底部「有效 Goodput」是否改善、PFC 新增暂停是否收敛到接近 0；还可以点「DCQCN 论文比例预设」看 `gAlpha` 变成 `1/256 ≈ 0.0039`。',
+          '用 show ecn 三段计数器抓「CNP 黑洞」：在压测进行中按反引号键（Esc 键下方）打开终端跑 `show ecn`，阅读它输出的 `np_ecn_marked → np_cnp_sent → rp_cnp_handled` 三段计数与阈值次序提示。接着打开「路由、拥塞与网络制式」里的「故障注入：CNP 反馈阻断」开关（或终端执行 `set cnp-blocked on`）再跑一次 `show ecn`——你会看到前两级计数继续增长，但 `rp_cnp_handled` 不再增长，终端直接指出断环位置在 CNP 回程/阻断；执行 `set cnp-blocked off` 解除后再跑 `show ecn` 确认三段链路恢复畅通。配合 `show counters` 与 `show pfc` 交叉验证丢包/重传/PFC 变化。',
+          '亲手制造「CNP 被自己的 PFC 卡死」事故：在「路由、拥塞与网络制式」里把 `CNP 优先级` 从默认的高优先级改成与 `PFC 优先级`（在「高级机内门禁」里查看，常用 3）**相同**的值，开启 PFC 并制造多对一拥塞。当无损优先级触发 PFC Pause 时，连救命用的 CNP 调速包也排在这个被暂停的队列里发不出去——观察底部吞吐剧烈抖动/崩塌、`show ecn` 中 CNP 三段链条迟滞；随后把 `CNP 优先级` 改回 `6`（并确认 `cnpBlocked` 关闭）让 CNP 走高优先级严格队列恢复调速。',
+          'DSCP 与 PFC 优先级错位 + GID 表查询排障：展开「流量」最下方的「高级机内门禁（IOMMU / ACS / VM）」，把 `DSCP` 改成一个与 `PFC 优先级` 映射不对应的值（例如保持 `PFC 优先级 = 3` 而把 `DSCP` 改为 `0`），发一条压测流后运行 `show pfc` 观察 PFC 使能优先级与暂停统计是否与预期错位；改回匹配值（例如 `DSCP = 26`）。终端再执行 `show gid` 与 `ibv_devinfo -v` 查看 GID 表：对比游戏文本指出的 `index 0（RoCE v1）/ index 1（RoCE v2）` 映射与建议的 `NCCL_IB_GID_INDEX`，再把「高级机内门禁」里的 `Ethernet MTU` 从 `9600` 调到较小值重新跑流对比效率。',
+          '在检查器里看 ECMP 路由表与三色热力图：点选拓扑里的一台 `ETH Leaf`（右侧「检查」Tab），打开「转发表 / 路由表」卡片——这里列的是以太网的 `ECMP 下一跳` 条目（而不是 IB 的 LFT LID），点击某一行可直接跳转检查对应的上联物理链路。随后在顶栏「图层」中打开「队列柱」，把热力图依次切换为「队列深度」「PFC 暂停」「ECN 标记」，对比拥塞时**红色队列/紫色或青色 CE 标记出现在哪些上联出口**，以及 PFC 暂停徽标在哪台设备上亮起，直观验证「ECN 在出口、PFC 在入口」的空间位置差异。',
+        ],
+      },
+      {
+        callout: {
+          tone: 'red',
+          title: '误区：「PFC 和 ECN 二选一（PFC 管无损、ECN 管有损）」——这是最常见的错配',
+          text: '正确的现代 RoCE 实践里，Lossless 模式（开 PFC）**同样必须开启 ECN**：PFC 是防缓冲爆掉的最后一道逐跳保险丝，ECN/DCQCN 才是平时主动压低队列、防止拥塞扩散的主力。只开 PFC 不开 ECN 会导致队列长期顶在 XOFF 水位，反压树不断向上蔓延伤及无辜（Victim Flow）；只开 ECN 不开 PFC（Lossy RoCE）也可以工作，但必须接受超出反馈速度的突发会丢包并触发 RC 重传（经典 Go-Back-N 代价很大）。另外切勿把普通 TCP 流量也塞进同一个开 PFC 的优先级——PFC 一旦暂停或发生拥塞扩散，TCP 会被 RDMA 流量活活拖死。',
+        },
+        bullets: [
+          '常见误判 ①：把 `traffic_class = 106` 当成 DSCP 是 106——`106` 是放进 IP ToS 整字节的值（`26 << 2 | 2`），DSCP 本身是 26，游戏界面「DSCP」输入框范围是 0–63。',
+          '常见误判 ②：看到 PFC Pause 计数上涨就以为是交换机 bug——Pause 是下游（对端入口）发上来的信号，先查接收端是不是消费慢或热点 incast，而不是怪发 Pause 的本端口。',
+          '常见误判 ③：以为 `ibstat` 在 RoCE 下 `LID=0`、`SM lid=0` 是故障——RoCE 跑在以太网 IP 网络上，本来就没有 LID 和 SM，判断连通性应看 IP/GID 与链路 Up 状态。',
+        ],
+      },
+    ],
+    sources: [
+      {
+        label: 'IEEE 802.1 Working Group 官方网站',
+        url: 'https://1.ieee802.org/',
+        note: '查找 IEEE 802.1Qbb Priority-based Flow Control（PFC）与 802.1Q 桥接/优先级规范资料',
+      },
+      {
+        label: 'NVIDIA Networking 官方文档门户',
+        url: 'https://docs.nvidia.com/networking/',
+        note: '检索关键词：RDMA over Converged Ethernet RoCE（MLNX_OFED / Cumulus Linux）、DSCP trust、PFC、ECN、CNP、QoS',
+      },
+      {
+        label: 'Ultra Ethernet Consortium 官方网站',
+        url: 'https://ultraethernet.org/',
+        note: '了解传统 RoCEv2 无损网络向 UEC 新一代拥塞管理/无损链路层机制演进的目标与背景',
+      },
+    ],
+  },
+  {
+    id: 'hw-eth-spine',
+    category: '硬件图鉴',
+    title: '以太网 / RoCE Spine 核心交换机',
+    subtitle: 'IP/ECMP 骨干、UDP 熵陷阱、大象流碰撞与 DDP 重排协同',
+    tags: ['ETH Spine', '核心交换机', 'RoCE', 'ECMP', 'E-ECMP', '哈希极化', 'DDP'],
+    related: ['roce', 'routing', 'topology', 'hw-eth-leaf', 'congestion'],
+    blocks: [
+      {
+        heading: '速览：定位与典型参考量级',
+        specs: [
+          {
+            label: '核心职责',
+            value: 'L3 IP 路由骨干',
+            hint: '连接各以太 Leaf，按目的 IP 做跨 Leaf 转发',
+          },
+          {
+            label: '多路径算法',
+            value: 'ECMP / E-ECMP',
+            hint: '按流哈希分摊多条 Spine 路径，不看实时带宽',
+          },
+          {
+            label: '管理平面',
+            value: '无 SM · 无 LID',
+            hint: '靠 IP 路由协议/邻居表收敛，不发 SM 扫描',
+          },
+          {
+            label: '关键熵源',
+            value: 'UDP sport / QP',
+            hint: 'RoCEv2 dport 恒为 4791，熵主要靠源端口',
+          },
+        ],
+        paragraphs: [
+          '在 RoCE 架构里，`ethSpine` 与 `ibSpine` 虽然都叫「核心交换机」、都在 3D 里摆在高处的核心层，但它们的灵魂完全不同：以太网 Spine 是一个纯粹的 IP 三层路由骨干（或 EVPN-VXLAN 网关角色），它按目的 IP 与等价多路径（ECMP）下一跳转发以太网帧，既不需要也不认识 IB 的 Subnet Manager。它的全部挑战都围绕一个字：**熵**——怎么把少量但极其粗壮的 RDMA 大象流均匀摊到多条 Spine 路径上。',
+        ],
+      },
+      {
+        figure: 'hw-eth-spine',
+        caption: '图：RoCE 以太网 Spine 高层核心交换机——天青/蓝色系 LED 与蓝色拉环 OSFP 光模块、多排高密度端口，向下扇出以太网链路连接各台 ETH Leaf 上联口。',
+        paragraphs: [
+          '在 3D 场景里，`ethSpine` 位于所有 `ethLeaf` 汇聚的上方/后方高层，用蓝色系的 `eth` 链路与各台以太网 Leaf 互连。设备外形同样是深色机架式金属箱体、多排 OSFP 光模块笼（蓝色拉环）和左侧管理口/OLED 屏，指示灯为天青/蓝色——与顶层紫色的 `ibSpine` 在色彩上泾渭分明。',
+          '点选 `ethSpine` 后，右侧「检查」Tab 顶部角色标签写着 `以太网脊交换机（L3 路由 / ECMP / ECN）`；在下方「转发表 / 路由表」卡片里，你看到的不再是 IB 那种按 `LID` 索引的线性 LFT，而是以 IP/前缀或 ECMP 组为键、指向多个等价下一跳接口的转发表项。',
+        ],
+      },
+      {
+        heading: '1. 内部结构与关键部件',
+        bullets: [
+          '`IP/ECMP 核心角色与「RoCE 不需要 SM」的控制面边界`：以太网 Spine 的数据转发逻辑非常经典——收帧、验 FCS、剥二层头、按目的 IP 查 FIB/路由表选下一跳、如果下一跳是 ECMP 组则哈希挑一个成员接口、重写源/目 MAC、TTL-1 重算校验和、从对应出端口发出。**它不承担「识别每条 QP 并给 QP 建路由表」的控制面职责**：BTH 头里的 `DestQP` 对转发引擎而言只是普通 payload 开头的一段字节，两端 HCA 才知道 QP 状态机在哪、对端是谁。在 RoCE 下运行 `ibstat`，网卡 `Base lid` 是 `0`、`SM lid` 显示 `0x0（以太网无 SM）`，因为 RoCE 网络的连通性由 IP 地址、ARP/邻居发现与路由协议（或静态配置）保证，根本不需要一个中心大脑去分配 LID 和下发 LFT。',
+          '`ECMP 等价多路径与五元组哈希（RoCEv2 的熵陷阱）`：从一台 Leaf 到同一目的 Leaf 有多条等价路径（分别经过 Spine-1、Spine-2…）时，以太网用 **ECMP（Equal-Cost Multi-Path）** 按流的**五元组哈希**（`srcIP` 源 IP、`dstIP` 目的 IP、`srcPort` 源端口、`dstPort` 目的端口、`protocol` 协议号）取模选择下一跳，保证**同一条五元组的包始终走同一条物理路径**从而不乱序。这里藏着 RoCEv2 最经典的物理/协议陷阱：RoCEv2 的 `dstPort`（目的 UDP 端口）**永远是 4791**，`protocol` 永远是 `17`（UDP）！如果源和目的服务器 IP 固定（一对一 Ring 通信），整条流唯一的可变字段就只剩 **UDP 源端口 sport**——HCA 通常按 QP 号或子流映射 `sport`，所以流数量（QP 数量）直接决定了能有多少种哈希输入。当每对节点只有 1 个 QP（NCCL 默认 `NCCL_IB_QPS_PER_CONNECTION = 1`）时，源目的 IP 固定的一对 GPU 之间全部流量五元组完全相同，**永远挤在同一台 Spine、同一条物理路径上**，开 64 台 Spine 也白搭！',
+          '`哈希碰撞、哈希极化与大象流热点`：AI 训练流量天生「反 ECMP」：流数少（低熵）、每条流都是持续打满网口的**大象流**、且所有 rank 在反向传播结束瞬间**同步齐射**。球箱数学给出冷酷现实：把 `k=8` 条大象流随机哈希到 `m=8` 条等价上行链路，能做到 8 条流两两不撞（完美均分）的概率只有 `8!/8^8 ≈ 0.24%`，平均会有约 `8×(7/8)^8 ≈ 2.75` 条链路完全闲置、而另一些链路挤了 2 条甚至更多大象流——撞在一起的链路各自分半带宽，整个同步步被最慢的那条链路决定（长尾 FCT 支配）。如果网络有多级（Leaf→Spine→Core 三层），而各级交换机用**相同的哈希算法、相同 seed 和相同输入字段**，还会发生**哈希极化（Hash Polarization）**：第一级选中的哈希分支组合在第二级被相关性地重复选中，流量逐级向少数链路叠加集中。游戏里「分层独立 Hash Seed」（`policy.hashSeedPerTier`）就是给不同层级设置独立哈希种子打破这种同余共振。评估均衡度常用 `MMR = max负载/平均负载`（越接近 1 越均匀）与 `JFI`（Jain 公平指数，0~1）。',
+          '`E-ECMP / 多 QP / 逐包喷洒与 DDP 硬件乱序重排`：为了把大象流摊开，工程上有三条递进武器：① **E-ECMP（增强 ECMP）**——利用交换机 ASIC 的 **UDF（User-Defined Field，自定义字段偏移提取）** 能力，除了五元组还把 RoCEv2 BTH 头里的 **DestQP（目的 QP 号）** 抓出来一起喂给哈希函数（游戏对应 `routing: "eecmp"`，终端 `set routing eecmp`），让同一对源目 IP 下不同 DestQP 的包能散到不同 Spine；② **多 QP per connection（policy.qpPerConn / set qp <n>）**——每条逻辑连接拆成 `N` 条 QP 并发传输，增加 `sport` 与 DestQP 熵（但注意前面 HCA 章节讲的 ICM 上下文缓存代价，QP 太多反而增加网卡负担）；③ **逐包喷洒（Packet Spraying，routing: "spray"）**——同一个流的不同包改不同熵值，均匀撒向所有等价路径，链路利用率理论上最均匀，但它必然制造**包乱序**！传统 RoCEv2 RC 把乱序缺口当成丢包触发 **Go-Back-N** 重传大片已到达数据，吞吐直接雪崩；解法是配合 **SuperNIC 的 DDP（Direct Data Placement，硬件乱序放置与重排）**（游戏开关 `superNicReorder` / `set reorder on`）：SuperNIC 接收侧在硬件里把乱序到达的包按原消息顺序直接摆放写入目标主机/GPU 缓冲区（DDP），上层应用和 RC 语义无感；更彻底的做法是采用 UEC/UET 原生支持无序多路径投递的传输协议。',
+          '`收敛比（下行:上行）与 Spine 数量的硬关系`：收敛比统一按 **下行容量 : 上行容量** 定义（本百科与游戏一致）：`1:1` 表示 Leaf 所有下联服务器端口的总带宽等于它所有上联到 Spine 的总带宽（无超订）；`2:1` 表示上联容量只有下联的一半（跨 Leaf 平均每端点分到的单向带宽减半）。在 Leaf 端口数和速率固定时，总上行容量 = `上联口数 × 单口速率`，而这个上联口数又直接受 Spine 台数约束（每台 Spine 给每台 Leaf 提供 1 条上联，或按链路聚合比例提供若干条）。所以**减少 Spine 数量就是在砍全网跨 Leaf 对分带宽**，Spine 越多、每台 Leaf 上联越充足，跨 Leaf 带宽上限才越接近非阻塞。但要警惕「纸面 1:1 陷阱」：即便拓扑容量是 1:1，只要 ECMP 哈希不均把流挤到部分 Spine 上联，实测有效带宽依然远小于 1:1 容量——「容量 1:1」不等于「负载 1:1」。',
+          '`Spine 故障时的路由收敛与多路径冗余`：以太网 Spine 故障或某条 Spine–Leaf 光缆断开时，以太网**不需要 SM 来重新计算全网转发**——链路断开或路由协议（BGP/OSPF 等 IGP，配合 BFD 快速探测毫秒级发现邻居失联）会通知各台 Leaf 把失效的下一跳从 ECMP 成员组里剔除，流量自动改走剩余的可用 Spine。这个收敛过程比等 SM sweep 快得多，但有两个以太网特有的坑：① **ECMP Rehash 扰动**——当 ECMP 组从 `N` 个成员变成 `N−1` 个成员时，取模结果变化会让**原本走健康 Spine 的流也被重新哈希换路**，引发大面积流量改道与瞬间乱序重传；② **瞬态路由环路风险**——三层收敛不一致的毫秒级窗口内可能出现短时路由回环，如果这部分流量落在开了 PFC 的无损优先级队列里，瞬态环叠加缓冲占满正是触发 **PFC Deadlock** 的经典诱因之一。生产架构因此强调多平面独立故障域（如把一台 NIC 的两个端口分别接到两套完全独立的 Leaf–Spine 平面）以及严格的 lossless 域防环控制。',
+        ],
+      },
+      {
+        heading: '2. 数据面与控制面：数据如何流过它',
+        paragraphs: [
+          '跟着一条跨 Leaf 的 RoCEv2 大象流经过 `ETH Leaf → ETH Spine → ETH Leaf` 走一遍完整 IP 路由旅程：源服务器 HCA 封装 `Eth / IPv4(srcIP, dscp/ECN, TTL) / UDP(sport, dport=4791) / BTH(DestQP, PSN) / Payload` 从蓝色 OSFP 光口发出，进入源 `ethLeaf` → Leaf 在入口做 DSCP 分类（映射到 SP3/PG3），查 L3 路由表发现目的 IP 网段的下一跳是一个包含 `S` 台 `ethSpine` 的 **ECMP 组**，哈希引擎对 `(srcIP, dstIP, sport, 4791, 17)`（若开了 E-ECMP 还会拼上 UDF 提取的 `DestQP`）计算哈希值，从 `S` 个成员里选出比如 Spine-3，把包从连向 Spine-3 的上联口发出（此步重写外层 MAC，TTL-1，出口若拥塞按 ECN 标 CE）→ 包到达 **Spine-3**，Spine 检查 FCS、查自己的 IP 路由表找到目的 Leaf 所在网段（在这个目的下一跳上通常只有唯一一条直连目的 Leaf 的链路，所以 Spine 不再跨 Spine 转发！），重写外层源 MAC 为 Spine 端口 MAC、目的 MAC 为目的 Leaf 接口 MAC、TTL-1 后从对应的蓝色 OSFP 口发给目的 `ethLeaf` → 目的 `ethLeaf` 查 ARP/邻居表找到目的服务器 NIC 的 IP/MAC 映射，从对应下联口转给目的 HCA → 目的 HCA 剥掉 UDP/IP 头、验 ICRC、按 BTH.DestQP 把数据 DMA 进 GPU 显存，若收到带 CE 的包则回 CNP。请特别注意这个分工细节：**以太网交换机转发时看的只是外层 IP（和可选 UDF 哈希熵），包到了 HCA 才会解析 BTH 里的 QP 信息做 RDMA 传输控制**。在这条旅程里，Spine 数据面每包做的是 FCS 校验、FIB/ECMP 查表、队列调度与 ECN 标记、MAC 重写、TTL-1 和新 FCS；它与 IB Spine 的最大数据面区别是**每一跳都改外层 MAC 并递减 TTL**，而且防丢靠 PFC/Headroom 而不是信用额度。',
+          '「控制面慢速但关键」的工作在以太网侧是多层协同的：① 网络控制面——运维或控制器通过 BGP / OSPF 等路由协议（或 SDN 集中下发路由）在 Leaf 和 Spine 上建立 IP 前缀路由表（FIB）与 ECMP 下一跳组，通过 ARP/NDP（或 EVPN 控制面同步 MAC/IP 绑定）建立下一跳 IP 到物理 MAC、出接口的映射；QoS 模板（`trust dscp`、DSCP→SP 表、PFC 使能优先级、xoff/xon 与 ECN 水线）也在控制面配置并下发到交换机 ASIC 与端口寄存器。② 端侧连接控制面——应用建连时 **RDMA-CM**（或 NCCL 内部的 socket bootstrap + 自定义 AV 构造）在源端发起地址与路由解析（`rdma_resolve_addr`、`rdma_resolve_route`），确定本地出口网卡 IP、`sgid_index`、对端 DGID 以及初始 PSN 等参数，把 QP 推进到 RTS。③ 负载均衡控制面——运维根据流量特征在 Spine/Leaf 上选择开启标准 ECMP、E-ECMP（配置 UDF 提取偏移指向 BTH byte5–7）或 AR/Spraying，同时在 SuperNIC 侧使能遥测拥塞控制与 DDP 乱序重排能力。一旦控制面把 FIB、ECMP 组与 QoS 下发完毕，稳态流量转发完全由硬件 ASIC 自主完成——即便网络里一个像 SM 那样的中心节点都没有，成百上千台以太网 Spine 和 Leaf 照样靠去中心化的 IP 路由表协同工作。',
+        ],
+      },
+      {
+        heading: '3. 在游戏里如何观察与动手实验',
+        bullets: [
+          '第 5 关大象流撞车全景体验：进入第 5 关「大象流撞车与熵的游戏」（`m5` 关卡系列，在左侧「任务」Tab 选第五关或直接在预设「8 机 Rail 集群」上手动实验）。打开左侧「流量」→「路由、拥塞与网络制式」，确认制式为 `RoCEv2`、路由模式为 `ECMP`、「每连接 QP 数」为 `1`、`分层独立 Hash Seed` 关闭；算法选 `All-to-All` 启动集合通信（或发起跨机压测），观察顶栏「图层」热力图「链路利用率」下部分 Spine 上联红得发紫而旁边兄弟链路几乎全黑。点击「一键 A/B 对比」里的「路由策略」按钮，直接阅读基准结果表对比 ECMP、E-ECMP、自适应路由与逐包喷洒四种策略的 `busbw`、`time` 与 `wire`。',
+          'QP 阶梯与 E-ECMP 熵源拆解实验：保持在 `ECMP` 路由模式，在「每连接 QP 数」下拉框依次切换 `1 QP` → `4 QP` → `16 QP`（等价终端 `set qp 1` / `set qp 4` / `set qp 16`），每换一档重新发起跨机 `RDMA Write 压测` 并观察 3D 中分叉出的子流路径条数与右侧「检查」Tab 的「链路负载 Top 5 热点」列表。接着把路由模式切为 `E-ECMP`（或终端 `set routing eecmp`）在相同 QP 数下再测——对比开启 UDF 哈希 BTH `DestQP` 后路径是否比之前纯五元组更分散。跑完一条 `nccl env` 看看当前 `NCCL_IB_QPS_PER_CONNECTION` 等效值。',
+          '「盲目喷洒雪崩」与「SuperNIC DDP 救赎」经典对照：确认制式是 `RoCEv2`（不要切 UET，否则会掩盖问题），在「路由、拥塞与网络制式」中先关闭「SuperNIC DDP 乱序重排」，再把 `路由模式` 点成 `逐包喷洒`（或终端 `set routing spray`）——面板底部会立刻弹出黄色警告框：「传统 RoCE RC 对乱序敏感，盲目喷洒可能触发 Go-Back-N 重传崩塌！建议开启 SuperNIC 重排或改用 E-ECMP」。点「RDMA Write 压测」发起流量，按反引号键（Esc 键下方）打开终端运行 `show counters` 记录重传与吞吐，然后**保持喷洒不变**，只勾选打开「SuperNIC DDP 乱序重排」（或 `set reorder on`）观察有效 Goodput 飙升、重传占比断崖下降。这个 A/B 只需点一个开关，最能证明「传输层乱序重排能力是网络层随意撒包的前提」。',
+          'Spine 数量增减与收敛比容量实验：在左侧「搭建」→「骨干拓扑一键构建」选择 `标准 Clos / Fat-tree`（确保当前为以太网拓扑），`Fabric 链路速率` 选 `400 Gb/s`，`收敛比 (下行:上行)` 先设 `1 : 1 非阻塞` 点「在当前服务器上生成 / 重建骨干」，打开左侧「搭建」下方的「拓扑体检摘要」卡片记录「最差收敛比」「双向对分带宽估算」与「成本积分」；再改成 `2 : 1 收敛` 或 `4 : 1 高收敛` 重建一次——对比 Spine 台数减少后「双向对分带宽估算」减半以及跨 Spine 压测吞吐的下滑。也可以用「故障注入」点选一台 `ethSpine` 点「禁用该设备」模拟单 Spine 宕机后的等效收敛恶化（用 `1` 返回观察模式，点「恢复启用设备」还原）。',
+          '哈希极化开关与分层种子对照：在三层或多层 Clos 拓扑下，关闭「分层独立 Hash Seed」（`hashSeedPerTier=false`）跑 `All-to-All` 或 permutation 型跨 Leaf 压测，观察流量是否因为各层哈希同余而逐级向固定少数几条 Spine 链路集中；随后勾选打开「分层独立 Hash Seed」（终端或 UI 改回 `true`）重新运行，配合热力图「链路利用率」对比跨层链路的均匀度变化。',
+        ],
+      },
+      {
+        callout: {
+          tone: 'amber',
+          title: '误区：「以太网 Spine 也会像 SM 一样算出全局最优路由」「开了 8 个 QP 就一定能把 8 条链路铺满」',
+          text: '以太网 Spine 既不运行 OpenSM，也不会为了你的训练集合通信去「理解 QP 拓扑」——它只按目的 IP 查 FIB 并对五元组（或加了 UDF 的字段）做哈希。**哈希是静态概率分流，不是按需带宽分配**：即使网络里还有 50% 的 Spine 链路在睡大觉，哈希结果选中的那条 Spine 也不会因为「它太忙了」就自动换一条（除非切到基于实时队列的 `自适应路由` 或重路由机制）。而且只加 `qpPerConn` 不一定解决熵问题——如果底层是标准五元组 ECMP、UDP 源端口映射又不够离散，16 个 QP 照样可能成堆撞进同一台 Spine；E-ECMP 把 BTH `DestQP` 显式纳入哈希才是治本之一。',
+        },
+        bullets: [
+          '常见误判 ①：试图在 RoCE 网络里按 `U` 跑 SM 来解决 ECMP 拥塞——跑 `U` 在非 IB 制式下只会提示「RoCE/以太网通过 IP/ARP/ECMP 路由，不需要 SM」，不会改任何以太网转发表。',
+          '常见误判 ②：把「逐包喷洒」当成免费午餐——没有 DDP 硬件重排或 UET 类无序传输支持时，经典 RoCEv2 RC 的 Go-Back-N 会把乱序放大成巨额重传与超时。',
+          '常见误判 ③：看到哈希碰撞导致某链路 100% 就以为网络超订了——先看「最差收敛比」是否为 1:1：很多 M5 式撞车发生在 1:1 拓扑上，问题出在熵与哈希而非物理容量不足。',
+        ],
+      },
+    ],
+    sources: [
+      {
+        label: 'Ultra Ethernet Consortium 官方网站',
+        url: 'https://ultraethernet.org/',
+        note: '了解 UET 面向多路径喷洒（Spraying）、乱序交付 RUD 与新一代拥塞管理的规范设计',
+      },
+      {
+        label: 'NVIDIA Networking 官方文档门户',
+        url: 'https://docs.nvidia.com/networking/',
+        note: '检索关键词：Spectrum-X、Adaptive Routing、RoCE ECMP / Enhanced ECMP（UDF）、QoS ECN Cumulus Linux',
+      },
+      {
+        label: 'NVIDIA NCCL 官方文档入口',
+        url: 'https://docs.nvidia.com/deeplearning/nccl/',
+        note: '查阅 Environment Variables：NCCL_IB_QPS_PER_CONNECTION、NCCL_IB_SPLIT_DATA_ON_QPS、NCCL_IB_GID_INDEX',
+      },
+    ],
+  },
+  {
+    id: 'hw-sm',
+    category: '硬件图鉴',
+    title: 'Subnet Manager（IB 子网管理器）',
+    subtitle: 'IB 子网控制面大脑：拓扑发现、LID 分配、LFT 路由下发与端口状态机',
+    tags: ['Subnet Manager', 'SM', 'OpenSM', 'LID', 'LFT', 'InfiniBand', 'SMP'],
+    related: ['infiniband', 'hw-ib-leaf', 'hw-ib-spine', 'verbs', 'ops'],
+    blocks: [
+      {
+        heading: '速览：定位与典型参考量级',
+        specs: [
+          {
+            label: '平面归属',
+            value: '控制面 · 不转发数据',
+            hint: '只管分配地址与下发路由表，不搬业务 payload',
+          },
+          {
+            label: '管理协议',
+            value: 'SMP over QP0/VL15',
+            hint: 'MAD 管理包走专用队列对 0 与 VL15 通道',
+          },
+          {
+            label: '游戏扫描周期',
+            value: '~3 秒 sweep',
+            hint: '按 U 或 opensm 触发一次完整子网扫描动画',
+          },
+          {
+            label: 'RoCE 是否需要',
+            value: '完全不需要',
+            hint: 'RoCE 靠 IP 路由/ARP，无 LID 与 SM 概念',
+          },
+        ],
+        paragraphs: [
+          'Subnet Manager（子网管理器，最常见的开源实现叫 **OpenSM**）是 InfiniBand 子网的「控制面大脑」和「户籍警兼交通规划师」。没有 SM 的 IB 子网就像一座没有路牌、没有门牌号、红绿灯也没编程的新城：物理电缆插得好好的，端口灯也可能是亮的，但端口状态停在 `Init`、没有 LID 地址、交换机转发表 LFT 是空的，跨机业务数据一个包也走不通。',
+        ],
+      },
+      {
+        figure: 'hw-sm',
+        caption: '图：Subnet Manager 在拓扑上方悬浮的控制台实体——六边形金属底座、琥珀金色悬浮核心与圆环结构（识别色 SEM.sm = #fbbf24），示意它悬浮于数据面之上而非串联其中。',
+        paragraphs: [
+          'SM 在 3D 场景里的造型是所有设备里最「科幻」、最不像硬件机箱的一个：**一个六边形金属控制台底座，上方悬浮着发光的琥珀金色核心与旋转/层叠的圆环结构**（对应语义色 `SEM.sm = #fbbf24` 琥珀金）。它通常悬浮在网络交换层附近，不是在机柜里插网线的 1U 铁盒子——美术造型就在暗示你：**它飘在数据面之上，数据转发根本不经过它！**',
+          '在游戏里选中一个 SM 设备（标签前缀通常是 `SM` / `Subnet Manager`，检查器角色写着 `Subnet Manager（子网控制面：拓扑发现、LID 分配、LFT 下发）`），按 `2` 尝试给它连一根物理网线到任何设备，拓扑规则都会直接拒绝并告诉你：**SM 是逻辑/带外管理节点，不占用物理数据链路端口，通过管理接口下发 LFT，无需连接数据网线**。在扫描动画里，这个琥珀色实体（如果拓扑里没有放 SM 设备，仿真会自动借用一台 IB Spine 或 IB Leaf 作为可视化的发包起点）就是金色 SMP 波纹向外扩散的起点。',
+        ],
+      },
+      {
+        heading: '1. 内部结构与关键部件',
+        bullets: [
+          '`运行实体与主备高可用（Master / Standby SM）`：SM 的软件本体是一个运行在用户态（或交换机系统内）的进程——典型形态有三种：① 跑在独立管理服务器上的 `opensm` 守护进程（或通过 **UFM** 这类集中式 Fabric 管理平台托管）；② 内嵌在一台或多台 InfiniBand 交换机操作系统里的 SM 实例；③ 测试/小网环境手动跑一次的 OpenSM。由于 SM 挂了会影响新拓扑发现与故障收敛，生产子网通常部署多个 SM 实例实现高可用：它们通过 SM 间的专用通信做 **Master 选举**——优先级范围 **0–15（数值越大越优先，OpenSM 默认是 0 最低）**，优先级相同时比 GUID 大小；选出唯一 Master SM 负责全网管理，其余 Standby SM 保持热备监听，Master 失联时由 Standby 接管，避免多主同时乱改全网 LID。注意区分主机侧另一个名字相近的 **SA（Subnet Administrator）**：SA 主要是响应客户端 QP1/GSI 查询（PathRecord、多播组等）的数据库查询服务，通常与 Master SM 共享数据库部署，但职责不是主动扫网下 LFT。',
+          '`职责一：拓扑发现（Topology Discovery）`：SM 醒来后的第一件事是搞清楚「这台子网里到底有哪些设备、谁接了谁、链路是几 lane 多快」。它向端口发出 **SMP（Subnet Management Packet）**——SMP 属于 MAD（Management Datagram）管理报文家族，在传输上跑 **UD（Unreliable Datagram）语义、目的端口为保留的 QP0**；发现初期还不知道对端 LID 时，SM 用 **Directed Route（定向路由）SMP**（在 SMP 里直接列出「从源出发第 1 跳走交换机几号口、第 2 跳走几号口…」的端口序列让沿途交换机代为转发）沿着物理链路一跳跳探测到所有未被 LID 覆盖的角落；拿到初步 LID 后则可用 LID Routed SMP。沿途每台设备和交换机的 **SMA（Subnet Management Agent）** 收到 SMP 后，把 `NodeInfo`（GUID、类型、端口数）、`PortInfo`（物理状态、链路速率/宽度能力、LID 配置）、`SwitchInfo` 等属性打包进响应 SMP 还给 SM，SM 据此在内存里拼出一张带权重的**全网拓扑图**。',
+          '`职责二：分配 LID、设 SM LID 与 Subnet Prefix / GID / P_Key`：拿到拓扑后 SM 给每个 CA（Channel Adapter，HCA 端口）端口和交换机端口分配 **16-bit LID**（Local ID，子网内唯一，如 `0x0001` 起递增），同时指定**本 SM 自己的 SM LID** 写进各端口属性，让全网设备都知道「有事把管理包往哪个 LID 寄」。OpenSM 默认维护 `guid2lid` 缓存并**尽量保留已有合法 LID**（`reassign_lids=false`），只有新端口或被强制参数 `-r` 指定时才重新分配——这能减少重扫时对存量连接的扰动（开启 `LMC > 0` 时还会给每个端口分配 `2^LMC` 个连续 LID 供多路径分流）。同时 SM 给端口设置 **Subnet Prefix（子网前缀）**（默认 link-local 前缀 `0xfe80000000000000` 即 `fe80::/64`），配合各端口 GUID 派生出 **GID**（128-bit Global ID），并把分区隔离密钥 **P_Key** 表下发到端口（默认分区常见 `P_Key = 0x7fff`，配 full/limited 成员权限）。',
+          '`职责三：计算路由、生成并下发 LFT（以及 SL2VL / QoS）`：有了拓扑图和 LID 分配，SM 内部的**路由引擎**开始算路：从任意源 LID 到任意目的 LID 该经过哪些交换机端口？OpenSM 默认路由引擎是 **minhop**（最小跳数优先），也可配置 `updn`（Up/Down 单调路由）、`ftree`（Fat-tree 专用无死锁路由）、`lash` 等算法保证路径短且不形成信用死锁环。算好路径后，SM 把每台交换机自己需要的那张 **LFT（Linear Forwarding Table：目的 LID → 出端口）** 拆成表块，封装成 `AttributeID` 指向 LFT 的 Set SMP 发给对应交换机的 SMA；交换机的 SMA 收到后把表项写进交换 ASIC 的转发表存储区，并回复响应 SMP。除了 LFT，SM 还会（在开启相应选项时）下发端口 **P_Key 表**、**SL2VL 映射表**、VL 仲裁权重与拥塞控制参数（注意 OpenSM 的 QoS `-Q` 与标准 `--congestion-control` 选项在默认配置下都是**关闭**的，其中 CC 在标准 OpenSM 里还标为 EXPERIMENTAL，现网常以 UFM/CCM 配置为准）。',
+          '`职责四：端口状态机控制与周期 / 事件监控`：SM 直接决定一个 IB 端口能不能进入工作状态。IB 链路端口状态机主要经历 **Down → Initializing → Armed → Active**（初始化阶段 SM 设置子网前缀、LID 与链路参数，链路训练完成并收到配置后进入 `Armed` 武装态——可以转发 SMP 管理包，再推进到 `Active` 激活态——允许收发普通业务数据包）。这就是为什么你跑 `ibstat` 排障时最关注四行：`State: Active`（若卡在 `Init` 说明端口完成了物理链路初始化但 SM 还没把它推到 Active 或没给 LID）、`Physical state`、`Rate`（如 400 Gb/s）以及 `Base lid` 与 `SM lid`。日常运行期 Master SM 也不会睡觉：它会按**周期 sweep**（OpenSM 默认 `-s` 是 **10 秒**，设 `-s 0` 关闭周期扫描）定期复核拓扑，同时监听设备发来的 **Trap（陷阱通知）** 异步事件（如端口 Link Down/Up），一旦发现拓扑变化就重跑受影响区域的发现、路由计算与 LFT 更新。由于管理 SMP 跑在 **VL15**（不受普通数据 VL 信用流控限制），OpenSM 专门用 `--maxsmps`（默认 `4`）限制同时在网未完成的 SMP 数，防止海量 SMP 挤爆子网管理通道。',
+          '`数据面独立性：SM 不在转发路径上，以及游戏内 policy.smEnabled 的真实规则`：SM 是控制面而**不是数据面一跳**——这是理解 IB 高可用最重要的一条。当 LFT 和 LID 已经写进各交换机 ASIC 之后，哪怕 Master SM 进程暂时卡死或重启，**已经在跑、且物理路径完好的 RDMA 连接仍然按已下发的 LFT 满速转发**，新包根本不需要去问 SM 该走哪个端口；真正受影响的是「增量和变化」：新加的设备分不到 LID、未扫过的端口无法 Active、断链后 LFT 无人更新导致原本走坏链路的路径变黑。映射到游戏里的精确逻辑：① `policy.smEnabled` 默认 `true`；当切换制式到 `RoCEv2 / RoCEv1 / UET`（界面按钮或 `set fabric`）时 `smEnabled` 会自动变成 `false`（因为以太网不需要 SM），切回 `InfiniBand` 时自动恢复为 `true`；② 若从未完成过 SM 扫描（`smReady=false`、NIC 的 `lid=0xffff`），跨机 IB 路径无法建立；③ 当拓扑连线/设备结构发生编辑改动后，仿真内核检测到结构签名变化会把 `smReady` 置为 `false` 并在事件流提示「存量已建连接在已下发到 ASIC 的 LFT 上可继续运行；但新 QP/新路径需要 SM 重新扫描拓扑并下发 LFT」；④ 按 `U`、跑 `opensm`、点「运行 Subnet Manager」按钮（或点 IB 交换机检查器里的「运行 SM 扫描下发 LFT」）会把 `smEnabled` 置回 `true` 并启动一次约 **3 秒** 的完整 sweep，扫描中约 1.2 秒后开始渐进分配 LID，满 3 秒打印 `SUBNET UP` 完成 LFT 下发。',
+        ],
+      },
+      {
+        heading: '2. 数据面与控制面：数据如何流过它',
+        paragraphs: [
+          '先看 SM 自己的「流量旅程」——注意它全程都是**管理报文**而不是业务数据：假设 SM 刚计算好目的 LID `0x0023` 应该从 Leaf-5 的端口 8 出去，SM 在内存中构造一条 SMP MAD（OpCode 为 Set、Management Class 为 Subnet Management、`AttributeID` 为 LinearForwardTable、`AttributeModifier` 指明 LFT 块偏移、数据区填 16-bit 端口号 `8`），打上 SM 自己的 LID 作为 `SLID`、目标 Leaf-5 的 LID 作为 `DLID`、`VL` 设为 **15**（若跨未知 LID 区域则先用 Directed Route 指定端口路径）→ 包进入子网，沿途 IB 交换机看到 `VL=15` 时**按最高优先级处理并且不做普通数据 VL 的链路信用检查**（这就是管理包能穿透拥塞子网送达的原因，也是为什么需要 `maxsmps` 限速）→ 到达 Leaf-5，Leaf-5 看到目的 `QP0` 且不查业务 LFT 转发到外部，而是把包递交给内部的 **SMA 状态机** → SMA 解析 MAD 头部与 AttributeID，把 `LFT[0x0023] = 8` 写入 ASIC 的线性转发表对应偏移 → 生成响应 SMP 沿原路或目的 LID 路由回传给 SM，SM 确认该表项写入成功。除了写表，SM 还会通过写 `PortInfo` 的 `PortState` / `SubnetPrefix` / `P_Key` 等属性把端口状态一步步从 `Initializing` 推到 `Armed` 再推到 `Active`。',
+          '再看业务数据的旅程——**它从起点到终点一次都不碰 SM**：服务器 A 的应用在 `Verbs` 建连阶段（控制面）已经拿到了目的地址信息（例如通过 RDMA-CM、SA PathRecord 查询 QP1/GSI，或者应用手动 OOB 交换拿到了 `DLID` 与 `dgid`），把本端 QP 推进到 `RTS` 后发起一条 `RDMA_WRITE`。业务数据包带着 `LRH(DLID=0x0023, SLID=A 的 LID, VL=映射后的 VLx)` 从 A 的 HCA 发出 → 进入源 IB Leaf 数据面端口 → Leaf ASIC **查自己已经存好的硬件 LFT**，查得 `LID 0x0023` 对应出端口 8 → 放入端口 8 的 VLx 队列，拿到该 VL 的链路信用后发出（重算 VCRC）→ 经过 IB Spine（同样查自己的硬件 LFT）→ 到达目的 IB Leaf（同样查 LFT 从接 B 的端口送出）→ B 的 HCA 按 BTH.DestQP 接收并 DMA 落内存。整条数据面里没有任何一个包去问 SM「请问我该怎么走」——**SM 只在慢速管理通道上负责写地图（LFT），司机（交换机 ASIC）一旦拿到地图就自己开车**。把这个原理吃透，你就能一眼看穿「SM 卡了一下，训练为什么没立刻挂」「拔了一根线，为什么老流还在跑、新建流却失败了」这两类看似矛盾的现象。',
+        ],
+      },
+      {
+        heading: '3. 在游戏里如何观察与动手实验',
+        bullets: [
+          '从零未初始化子网看到 SUBNET UP：用「搭建」Tab 搭一个小型纯 IB 网络（放一台 `IB Leaf`、一台 `IB Spine`，用「编辑交互模式」里 `连线` 拉 `ib` 线连接它们，并给两台服务器 HCA 各拉一条 `ib` 线到 Leaf）。此时运行 `ibstat` 看端口 `State`（非 Active）与 `Base lid: 0xffff`、`SM lid: 0x0`；点选任意 HCA 或 Leaf 在右侧「检查」Tab 看「端口 LFT / 转发表」显示 `未下发`，尝试发起「跨机 GDR 测试」观察它因未分配 LID 失败。随后按 `U` 键（或按 反引号键 输入 `opensm`，或去「流量」→「路由、拥塞与网络制式」点「运行 Subnet Manager」按钮），观察 3 秒扫描动画（金色 `SMP (VL15)` 包从 SM 悬浮控制台飞向各设备）后重跑 `ibstat`，看到 `State: Active`、非 0 的 LID 和 `SUBNET UP` 事件日志，再重跑刚才失败的 GDR 测试确认打通。',
+          '「存量照跑、新流暂停」LFT 独立性实验（强烈推荐）：在完成一次 SM 扫描（IB 网络已通）后发起一条持续跨机 `RDMA Write 压测`。然后按 `2` 切到连线模式，**在不拔掉当前活跃流所在线的前提下**给拓扑增加一根新的 IB 链路（例如把另一台空闲 HCA 连到某台 IB Leaf）——观察事件流立刻弹出警告：「拓扑连线已变更：IB 子网 LFT 与新物理拓扑不同步，新网络流暂停建立」，并注明存量已建连接在已下发到 ASIC 的 LFT 上可继续运行！此时你去左侧「流量」新发起一条跨机流会失败/受阻，而老流还在跑；按 `U` 等 3 秒完成新扫描后，新流即可正常建立（`Ctrl+Z` 可撤销刚才的连线编辑）。',
+          '第 3 关「RDMA 点火仪式」第 ① 步与 SM 联动：进入第 3 关 `m3-verbs-ignite`。进入瞬间观察事件流中的警告「IB 子网尚未运行 Subnet Manager」，终端跑 `ibstat` 确认 LID 为 `0xffff`（游戏控制器在载入此关时特意把子网打成未初始化现场）。在右侧切到「Verbs」Tab，尝试手动把两端 QP 点按钮推进到 RTR，阅读弹出的提示（`推进 RTR 前必须先运行 SM 使端口 Active`）；随后点击该 Tab 顶部「分步建连引导」区的 **① 启动 SM (IB)** 按钮，等状态提示扫描完成（约 3 秒、`LID 与 LFT 就绪`）后，再按顺序点 **② 交换名片**、**③ 两端到 RTS**、**④ 投递 B 的 Recv**（其中第 ② 步默认是 `OOB 带外` 模式，可切 `RDMA-CM` 对比），最后在下方「WR 构造器与 Doorbell」选 `RDMA_WRITE_IMM` 点「写入 WQE + 敲 Doorbell」，去左侧「任务」Tab 点「检查任务完成 / 验收」。',
+          'SM 悬浮实体与「不插网线」规则验证：在「搭建」→「设备调色板」里点击 `Subnet Manager`（`opensm 管理节点`）向拓扑添加一个 `sm` 设备并选中它，按 `F` 聚焦镜头，近距离看它的琥珀金六边形底座与悬浮圆环造型（顶栏「图层」开启「设备标签」可看到它的名称与标签）。按 `2` 或点击「连线」按钮尝试从它拉线到任意 Leaf 或 NIC，阅读规则拦截提示（SM 不占用物理数据链路端口、无需连接数据网线）。再在「编辑交互模式」切到 `删除` 按钮（或「检查」Tab 底部「删除此设备」二次确认）把这个 SM 模型删掉后按 `U`：你会发现扫描照样顺利完成，金色 SMP 动画自动改用一台 IB Spine 或 IB Leaf 作为可视起点向外发散——直观证明**真正干活的是扫描/管理逻辑（SM 进程），而不是 3D 里那个六边形底座在转发数据包**（按 `Ctrl+Z` 可撤销删除恢复模型）。',
+          'SM 扫描与 ibdiagnet 诊断的边界对比：在已配置好的 IB 子网中，按反引号键（Esc 键下方）打开仿真终端依次执行 `opensm`（或 `sm scan`）、`ibstat`、`ibdiagnet`（也可点顶栏「图层」→「拓扑连通诊断」的「运行诊断扫描」按钮）。对比三者行为：`opensm` 是管理控制动作（重新发现并下发 LID/LFT、约 3 秒完成 sweep），`ibstat` 是只读查看端口当前地址与状态快照，`ibdiagnet` 则运行约 2.2 秒的全网链路与 BER/FEC 诊断扫描并生成健康报告（只读诊断不改路由配置）。观察它们各自在事件流里打出的日志类型（`sm` 类与诊断类）。',
+        ],
+      },
+      {
+        callout: {
+          tone: 'red',
+          title: '误区：「SM 是数据包必须经过的一台中心交换机」或「IB 网络和 RoCE 一样，没跑 SM 也能跨机传」',
+          text: 'SM 不在任何业务 RDMA 包的逐跳转发路径上，把它想象成「所有包都要先发给 SM 问下一跳」是经典的概念混淆——IB 交换机查的是自己本地 ASIC 里的 **LFT**。另一个方向的误区同样致命：以为物理链路亮灯（`Link Up`）就代表 IB 网络可用——IB 与以太网不同，**没有 SM 分配 LID 并把端口推到 Active，跨机 IB 通信就是不通的**（端口停在 `Init`、`lid=0xffff`）。而 RoCE 则反过来：RoCE 跑在 IP 以太网上，根本没有也不需要 SM，你在 RoCE 网络里按 `U` 只会收到一条「无需运行 SM」的提示。',
+        },
+        bullets: [
+          '常见误判 ①：以为 SM 宕机 = 全网训练立刻中断——只要拓扑不变，已经下发到交换机的 LFT 会继续转发存量数据流；真正的风险是新流无法寻址、故障无人重路由和端口状态无法更新。',
+          '常见误判 ②：改了拓扑连线却不重新跑 SM——IB 的 LFT 不会自动跟着物理插拔学习更新，游戏内结构变更后系统会把 `smReady` 置回 `false` 并暂停新网络流建立，必须按 `U` 重新扫描。',
+          '常见误判 ③：把 SMA 和 SM 当成同一个东西——SM 是全网只有 Master 在发号施令的控制者；SMA（Subnet Management Agent）是**每一台** HCA 和 IB 交换机里都内嵌的、负责收 SMP 并执行本地改 LID/写 LFT 的代理。',
+        ],
+      },
+    ],
+    sources: [
+      {
+        label: 'InfiniBand Trade Association（IBTA）官方站',
+        url: 'https://www.infinibandta.org/',
+        note: '查阅 IBTA Volume 1 中 Subnet Management（SM/SMA、SMP/MAD、LID、LFT、Port State Machine）章节',
+      },
+      {
+        label: 'OpenFabrics Alliance 社区',
+        url: 'https://www.openfabrics.org/',
+        note: 'OpenSM（linux-rdma/opensm）开源实现与 rdma-core / 管理工具生态入口',
+      },
+      {
+        label: 'NVIDIA Networking 官方文档门户',
+        url: 'https://docs.nvidia.com/networking/',
+        note: '检索关键词：UFM（Unified Fabric Manager）、OpenSM 配置、InfiniBand Subnet Manager 部署与主备冗余',
+      },
+    ],
+  },
+  {
+    id: 'hw-cables',
+    category: '硬件图鉴',
+    title: '线缆、光模块与链路介质',
+    subtitle: '五种 LinkMedium 物理形态：铜走线、背板、DAC/AOC、光模块拉环与 SEM 颜色编码',
+    tags: ['线缆', '光模块', 'DAC', 'AOC', '背板', '铜互联', 'LinkMedium'],
+    related: ['nvlink', 'infiniband', 'roce', 'topology', 'frontier'],
+    blocks: [
+      {
+        heading: '速览：定位与典型参考量级',
+        specs: [
+          {
+            label: '介质枚举',
+            value: '5 种 LinkMedium',
+            hint: '涵盖机内与跨机的五类物理链路',
+          },
+          {
+            label: '铜互联主场',
+            value: '板内与机柜短距',
+            hint: 'PCIe/NVLink 背板与 DAC，低功耗低延迟低成本',
+          },
+          {
+            label: '光互联主场',
+            value: '跨机柜中长距',
+            hint: '光模块 + 光纤突破铜的插损与距离天花板',
+          },
+          {
+            label: '流光颜色',
+            value: '琥珀/青/浅蓝/紫/天蓝',
+            hint: '游戏 SEM 语义色分别对应五种 LinkMedium',
+          },
+        ],
+        paragraphs: [
+          '线缆和光模块在仿真建模里常被当成一根「没有损耗的抽象边」，但在真实机房里它们往往占掉半个网络硬件预算和大部分故障工单：一根插损超标的铜线、一个端面脏污的光模块、一个错配的 DAC 速率等级，就能把 800G 端口压成半速甚至让整条链路反复 `Flap`。在游戏里，物理连接由 `Link.medium`（5 种 `LinkMedium` 之一）与 `speedGbps`、`lanes`、`health`、`ber` 等字段共同描述——**协议制式（policy.fabric）和物理线缆介质（link.medium）是两回事，改制式不会替你换线！**',
+        ],
+      },
+      {
+        figure: 'hw-cables',
+        caption: '图：五种链路介质对照图——机内 PCIe/NVLink 铜走线与背板连接器、CPU 间 UPI 片间链路，以及外部 DAC 铜缆、AOC 有源光缆与插着彩色拉环 OSFP 光模块的光纤跳线。',
+        paragraphs: [
+          '把这张介质图和游戏 3D 场景对照着看，你会发现游戏里把「看得见的外线」分成了两大类画风。第一类是**藏在服务器机箱里面的细线/走线**：琥珀色的 `pcie` 线（连接 GPU、CPU、PCIe Switch、NIC、Storage）、青绿色的 `nvlink` 线（连接 SXM GPU 与 NVSwitch 的基板/背板走线）以及两颗 CPU 之间的浅蓝色 `smp` 线（UPI/xGMI 片间互联）——它们默认在关闭「机箱顶盖」后看得最清楚。第二类是**暴露在机箱外部、横跨机架空间的粗线缆**：紫色的 `ib` 线（从 HCA 尾部紫色光模块拉到 IB Leaf）和天蓝色的 `eth` 线（从网卡拉到 ETH Leaf，链路里还能看到蓝色拉环的光模块笼）。',
+          '点选任意一根线缆（点击链路或检查器里「端口与连接」的某一行），右侧链路详情视图顶部的彩色徽标会写明介质类型（`PCIe`、`NVLink`、`SMP`、`InfiniBand`、`Ethernet`），中间大字给出「当前单向有效速率」（= 标称速率 × `health`），下方列出 `lanes / 代次`（如 `16 · PCIe Gen5` 或 `4 · NVLink Gen4`）以及 `MPS / MTU` 和 `BER`——物理层信息全集中在这里。',
+        ],
+      },
+      {
+        heading: '1. 内部结构与关键部件',
+        bullets: [
+          '`pcie` 介质：PCIe 板级铜走线与高速铜缆（琥珀色）：在服务器主板上，PCIe 信号通过 PCB 上的**高速差分微带/带状铜走线**连接 CPU Root Port、PCIe Switch 与各插槽金手指；在大型 8 卡 PCIe 机型里，为了把 PCIe Switch 和远离主板的 GPU/NIC 连起来，也会使用**机内 PCIe 高速铜线缆 / 飞线模组**（对应 3D 里琥珀色 `pcie` 线，`SEM.pcie = #f5a623` 琥珀、线缆本体色 `#9a6430`）。PCIe 是一种点对点串行链路，一条 lane 就是一对独立 TX/RX 差分线（`x16` 即 16 lane 条带化），Gen5 达 `32 GT/s` NRZ、Gen6/7 进入 PAM4 + FLIT/FEC。随着信号频率翻倍，PCB 介质损耗（介电损耗）与铜箔趋肤效应、连接器插损随距离急剧上升——这就是为什么 PCIe 信号在机箱内几厘米到几十厘米走线就到了极限，稍远就需要 **PCIe Retimer（重定时器，把衰减抖动的信号在物理层恢复成干净时钟数据重新发出，还能支持更长铜缆甚至光延伸）**。在游戏规则里，`pcie` 介质只允许连接机内 PCIe 设备（GPU/CPU/PCIeSwitch/NIC/Storage）。',
+          '`nvlink` 介质：NVLink 机内走线与机架铜互联背板（青绿色）：NVLink 互连追求的是极致的短距高带宽与低延迟（NVLink4 每条链路双向 50 GB/s、单向 25 GB/s，单 GPU 18 条聚合成 450 GB/s 单向；NVLink5 翻倍到 900 GB/s 单向）。它用高通道密度的差分对跑在 **SXM 基板高速走线、GPU↔NVSwitch 板内连接器、以及 NVL72 机架的 NVLink 铜缆背板**上（游戏 `SEM.nvlink = #22f3c5` 青绿色，线缆本体 `#1d6f6c` 深青）。**GB200 NVL72 之所以在机架内死磕铜互联背板而不全上光纤，核心是一笔物理与经济性账**：单机架 72 GPU 距离近（背板/铜缆几米内可达），而铜链路的**每比特能耗（pJ/bit）比可插拔光模块低一个数量级、延迟更低（省去电→光→电转换与 DSP 开销）、成本和故障点更少**——72 GPU 全互联若用光模块需要成千上万根光纤和海量激光器，光电转换功耗与光模块失效率会直接吃掉 NVLink 扩展性的红利。游戏连线规则限定 `nvlink` 只能连接 `GPU↔NVSwitch`、`NVSwitch↔NVSwitch` 或 `GPU↔GPU`，且两端 `nvlinkGen` 必须一致。',
+          '`smp` 介质：CPU 间 UPI / xGMI 片间高速链路（浅蓝色）：`smp` 链路在物理上是两颗 CPU Socket 之间的**板级高速差分走线**（双路服务器同一块主板上走线直连），在刀片/多板系统中也可能通过背板连接器延伸到另一块主板；它承载的是 Intel **UPI（早期 QPI）** 或 AMD **Infinity Fabric / xGMI** 协议，负责跨 Socket 的缓存一致性目录/侦听（snoop）同步、远端内存读写转发和跨 socket 的 PCIe MMIO/DMA 转发（游戏 `SEM.smp = #7dd3fc` 浅蓝色）。SMP 带宽比内存控制器本地 DDR5 带宽低、延迟也更高，这就是为什么跨 Socket 的 PCIe P2P 被标成 `SYS`、吞吐大打折扣的原因。在游戏连线规则里，`smp` 是**唯一一种严格限制两端只能是 CPU ↔ CPU** 的介质（规则原话：smp 链路仅允许连接两个 CPU Socket）。',
+          '`ib` 介质：DAC 铜缆、AOC 有源光缆与光模块 + MPO/光纤（紫色）：外部 InfiniBand 链路（游戏 `medium = "ib"`，`SEM.ib = #a78bfa` 紫色流光、线缆本体 `#3b2d6b` 深紫，只允许 NIC 与 `ibLeaf`/`ibSpine` 之间互连，含 NIC↔NIC 背对背直连）在物理层主要有三种选择：① **无源 DAC（Direct Attach Copper，直连铜缆）**——铜缆两头直接焊/压着无源的 QSFP/OSFP 接头，**里面没有激光器和 DSP**，所以功耗极低（线端功耗几乎为零，只有主机 SerDes 耗电）、价格最便宜、延迟最低；代价是又粗又硬（高速率下直径大、弯曲半径受限）且信号衰减快，只适合机柜内部或相邻机柜 **1–3 米级** 的短距离跳线。② **AOC（Active Optical Cable，有源光缆）**——把 VCSEL 激光器和光接收引擎直接集成在线缆两端接头的壳子里，光纤与接头做成不可拆分的一体线：比 DAC 轻得多、细得多、抗电磁干扰且能跑几十米，但光纤或接头坏了得整根更换。③ **可插拔光模块（如 QSFP112 / OSFP）+ 独立光纤跳线**——交换机面板上插可热插拔的 OSFP 模块（IB 常用紫色拉环标识），再插 MPO 多芯光纤连接器或双工 LC 跳线：光纤部分坏了只换跳线、模块坏了只拔模块，布线距离从几十米到数百米/公里级。**光纤接口小知识**：800G SR8 等多模模块以及 DR8 等并行单模模块常用 **MPO-16 / MPO-12** 多芯并排接口（一芯收/一发按 lane 分配），而 FR4/2×FR4 等波分复用单模模块把多波长复用到一根纤芯对上，因此用**双工 LC** 接口——看到 MPO 头别以为「线粗就是多模」，并行单模 DR 同样用 MPO！',
+          '`eth` 介质：同物理层趋势下的 RoCE 链路、SerDes 速率、FEC 与 800G 散热挑战（天蓝色）：以太网物理链路（游戏 `medium = "eth"`，`SEM.eth = #38bdf8` 天蓝色流光、线缆本体 `#163c66` 深蓝，只允许 NIC 与 `ethLeaf`/`ethSpine` 之间互连）在布线介质选择上**和 IB 高度同源**：同机柜短距用 DAC、跨相邻柜用 AOC、跨机房主干用 OSFP/QSFP-DD 可插拔光模块加光纤。400G 以太网主流是 `4×100G` PAM4 SerDes（400GAUI-4），800G 走向 `8×100G` 或新一代 `4×200G` PAM4 SerDes——在 100G/lane 和 200G/lane PAM4 这一层，**IB NDR/XDR 与以太网 400G/800G 共享几乎相同的物理层 SerDes 速率演进和 RS-FEC（Reed-Solomon 前向纠错）开销**：PAM4 眼图只有 NRZ 的三分之一高、信噪比严苛，必须依赖 FEC 把原始误码率（`ber` 字段，pre-FEC）纠正到系统可接受的极低水平，但 FEC 解码也带来固定的额外延迟与功耗。真正头疼的工程挑战是**功耗与散热**：400G 光模块单只功耗常在 8–12W 级，800G OSFP 光模块功耗普遍跳到 **15–20W+** 量级——一台 64 口满插 800G 光模块的交换机，光模块功耗加起来就能超过 1 kW（快赶上一颗 CPU 的功耗）！这迫使交换机面板把 OSFP 笼子做成带密集散热鳍片的「riding heatsink（骑乘式散热器）」并加大系统风扇风量（甚至推动 LPO 线性直驱光模块、CPO 光电共封装路线，在游戏百科「前沿」章节也有延伸）。',
+          '`拉环颜色的工程意义与游戏内颜色 / 粗细双编码`：在真实机房，可插拔光模块末端那个塑料或金属小拉手叫 **拉环（pull tab / bail latch）**——拔模块时拉它解锁卡扣，日常运维人员更把它当「**一眼识别链路用途的色标**」：不同网络域（如 IB 计算网、RoCE 计算网、存储网、管理网）在布线规范里规定使用不同颜色的拉环、标签或扎带（例如本项目设定的 IB 紫、RoCE 蓝、SuperNIC 青），在几百根外观一模一样的黑色光纤里巡检时能大幅降低插错口的概率。**但要注意：拉环颜色是厂商/数据中心的工程与运维管理惯例，不是 IEEE 802.3 或 IBTA 强制规定的协议标准**——不同厂商默认配色可能不同，真机核对身份永远以端口标签、光模块 EEPROM 型号（查询 DOM/模块信息）与交换机端口状态为准。在游戏里则有一套严格统一的**双层视觉编码**：① **颜色编码（语义色 SEM）**：流动的数据包与流光严格按 `LinkMedium` 上色——`pcie` 琥珀 `#f5a623`、`nvlink` 青绿 `#22f3c5`、`smp` 浅蓝 `#7dd3fc`、`ib` 紫 `#a78bfa`、`eth` 天蓝 `#38bdf8`（线缆静态本体色则比流光更深暗，突出「管子里的光在跑」）；② **粗细编码（几何半径）**：游戏给不同介质的线缆本体与流光管道设置了不同粗细档位（源码 `MEDIUM_CABLE_RADIUS` 中机内细线 `pcie ≈ 0.028`、`nvlink ≈ 0.034` 较纤细，外部网络线 `smp ≈ 0.055`、`eth ≈ 0.066`、`ib ≈ 0.07` 明显更粗更醒目），方便你在复杂全景里一眼区分「机箱里的细铜线」和「连接服务器的骨干网线」——不过**具体速率数值请以链路检查器的 speedGbps（标称速率）为准**，粗细不是线性的 Gb/s 刻度尺。',
+        ],
+      },
+      {
+        heading: '2. 数据面与控制面：数据如何流过它',
+        paragraphs: [
+          '不论走铜还是走光，一串 0/1 比特从源芯片发到目的芯片都要走完一条「物理层接力」旅程：源端 ASIC / HCA / GPU 的 **SerDes** 把并行数据流转成高速串行符号流（NRZ 或 PAM4）并插入编码/FEC 冗余 → 驱动器把电信号注入物理介质：板内 `pcie` / `nvlink` / `smp` 走 PCB 铜走线与连接器（有介质损耗与反射），DAC 走双轴铜缆（Twinax），而 AOC 或光模块+光纤则由激光器把电比特调制成**光脉冲**在纤芯内靠全反射低损耗传输、到对端再由光电探测器还原成电流 → 目的端口 SerDes 接收、CDR 时钟恢复、FEC 纠错后解串出链路层帧交给 ASIC。在这条物理旅程里，**数据面每一比特都在做的硬件动作**是编码/调制、驱动放大、介质传播、光电转换（光链路专属）、时钟恢复与 FEC 纠错；一旦介质弯折过度、端面脏污或老化导致误码率（`ber`）上升，纠错与重传开销立刻反映在 `health` 和吞吐上。与之对应的「控制面慢速但关键动作」则是链路的**初始化训练与监控**：PCIe 靠 LTSSM 状态机互发 TS1/TS2 训练序列谈出 `LnkSta` 的实际速率与宽度（谈崩了就从 Gen5 x16 掉到 Gen4 x8），网络端口上电做 PAM4 SerDes 均衡训练并由交换机读取光模块 EEPROM 识别类型、通过 DOM 实时监控温度与收发光功率——握手成功后链路才进入稳定的 `up` 状态持续跑数据。下表把 4 种典型物理承载放到一起对照。',
+        ],
+        table: {
+          headers: ['物理承载形式', '典型应用场景', '距离 / 功耗 / 成本特征', '游戏中对应与注意点'],
+          rows: [
+            [
+              '板级 PCB 铜走线 / 背板连接器',
+              '机内 PCIe 插槽、SXM GPU↔NVSwitch 基板、CPU 间 UPI 与 NVL72 铜背板',
+              '厘米到数米级；功耗最低（无模块耗电）、延迟最低；随速率升高插损急剧上升',
+              '游戏内 `pcie`（琥珀）、`nvlink`（青绿）、`smp`（浅蓝）链路原型；NVSwitch 不可插 PCIe',
+            ],
+            [
+              '无源 DAC 直连铜缆',
+              '同机柜内服务器 HCA → ToR/Leaf 或相邻柜极短距离 400G/800G 互连',
+              '常见 1–3 m 级短距；线端无激光器、功耗近零、成本最低；线身粗硬弯曲半径大',
+              '外部 `ib` / `eth` 短链路的现实原型；不同速率档位需匹配 DAC 等级',
+            ],
+            [
+              'AOC 有源光缆',
+              '跨机柜中短距预端接互连（机房不希望现场熔纤/配模块时）',
+              '常见数米到数十米；两端光引擎与线一体，比 DAC 轻、抗电磁干扰；坏了整根换',
+              '外部 `ib` / `eth` 链路的现实原型；同样占一个完整的交换机 OSFP/QSFP 端口',
+            ],
+            [
+              '可插拔 OSFP 光模块 + 光纤跳线',
+              '跨机柜 / 跨机房主干布线，机房结构化布线标准方案',
+              '数十米到数公里；模块可单独热插拔更换；800G 模块单只功耗 15–20W+，前面板散热压力大',
+              '对应 3D 模型里的银色 OSFP 笼子与紫/蓝拉环；SR 多模/DR 并行单模常用 MPO，FR 常用双工 LC',
+            ],
+          ],
+        },
+      },
+      {
+        heading: '3. 在游戏里如何观察与动手实验',
+        bullets: [
+          '五种颜色介质逐个认亲：顶栏「预设」分别载入「HGX H100 单机解剖」（看机内 `pcie` 与 `nvlink`）和「PCIe 双路迷宫」（额外看两颗 CPU 之间 `smp` 浅蓝线）以及「IB Fat-tree 集群」（看外部 `ib` 紫色线），也可切到 RoCE 看 `eth` 蓝色线。顶栏「图层」里开启「链路几何」「设备标签」「流量光带」，关闭「机箱顶盖」，点击每种颜色的线，在右侧链路详情顶部核对介质徽标与 `MPS / MTU`：你会发现只有 `PCIe` 介质下方会多出「PCIe 理论带宽拆解」卡片，而 `InfiniBand` 介质在「双向全双工通道」里显示的是 `VL` 与 `信用剩余`。',
+          '亲手改链路速率与 PCIe 宽度看协商与带宽变化：左侧切到「搭建」Tab 顶部的「编辑交互模式」卡片，下面有「链路速率 (Gb/s)」输入框与 `200G / 400G / 800G` 芯片、`Gen4 / Gen5 / Gen6 / Gen7` 芯片以及 `PCIe lanes / 链路宽度` 的 `x8 / x16` 芯片。选中一条机内 PCIe 链路后先点 `Gen5` + `x16` 看右侧链路的 `speedGbps` 与「PCIe 理论带宽拆解」Raw 值，再改点 `Gen4` 或 `x8`，对比原始速率如何按 `GT/s × lanes / 8` 成倍变化；终端跑 `lspci -vvv` 对照 `LnkCap` 与 `LnkSta` 的差异（选中的链路配置与设备链路协商的区别以仿真提示为准）。实验完按 `Ctrl+Z` 一键撤销恢复。',
+          '误码劣化、抖动 Flap 与半速链路注入：点选一条外部 `ib` 或 `eth` 光纤链路，在右侧「链路健康度与故障注入」里依次试验：`误码劣化`（BER 显著恶化，观察 `BER / 优先级` 一行与重传占比上升）、`抖动 Flap`（链路状态在 `UP / DOWN / FLAPPING` 间跳动——若发生在 IB 网络，拓扑可用性变化后可能需按 `U` 重新确认子网状态）、`50% Fail-slow`（`health` 变成 50%，「当前单向有效速率」减半）和 `链路断开`（`status` 变 `down` 红标）。每次注入后跑 `ibdiagnet`（或点顶栏「图层」底部的「运行诊断扫描」按钮）体验诊断工具如何揪出坏线，最后点 `100% 正常` 恢复全部健康状态。',
+          '物理介质与协议制式不匹配排雷：先在「IB Fat-tree 集群」预设下进入「流量」→「路由、拥塞与网络制式」，把网络传输制式点成 `RoCEv2`（或在终端执行 `set fabric rocev2`）。观察界面立刻提示「注意：物理链路介质仍需与制式匹配（IB 介质跑 IB，以太介质跑 RoCE/UEC）」，终端里 `set fabric` 的返回值更详细——它会列出当前 `ib` medium 有多少条、`eth` medium 有多少条并给出「严重警告：物理线缆介质与制式不匹配！本仿真不会篡改物理 medium 假装正常！」。此时用左侧「搭建」的「骨干拓扑一键构建」重新生成对应介质的外部骨干（按钮会「保留机内硬件，替换外部交换层」自动换线），再 `set fabric rocev2` 跑一次看到「物理链路介质检查：与当前制式匹配」的确认。',
+          '布线介质成本账与连线介质规则训练营：在「搭建」→「编辑交互模式」里把「连线介质识别」从默认的 `auto · 自动识别` 手动改成 `PCIe`、`NVLink`、`SMP 节点内`、`InfiniBand` 或 `Ethernet / RoCE`，进入 `连线` 模式故意拿错介质去连不同设备，验证 5 条硬规则（如 PCIe 不能接外部交换机、NVLink 只能接 GPU/NVSwitch 且代际须一致、SMP 只能 CPU↔CPU、IB 和 ETH 交换机不能互插对方介质、SM 不能拉任何数据线，随时按 `Esc` 取消连线）。另外用「骨干拓扑一键构建」在 `Fabric 链路速率` 为 `200 / 400 / 800 Gb/s` 时各生成一次相同收敛比的骨干，观察「拓扑体检摘要」里「成本积分」与生成通知里的「网络预算积分变化」差异——体会高速光互联硬件与线缆的造价梯度。',
+        ],
+      },
+      {
+        callout: {
+          tone: 'amber',
+          title: '误区：「只要接口能插上 / 把协议制式切过去，IB 光纤就能跑 RoCE，PCIe 也能拉去连 Leaf」',
+          text: '物理介质（`link.medium`）、接口电气/光学标准与协议制式（`policy.fabric`）是三件绑死的事：IB 交换机端口运行 IB 链路层（LRH/LID/LFT），根本不认识以太网帧；PCIe 差分对不能插到外部交换机的 OSFP 光口上；SMP 是 CPU 专用一致性链路。游戏把这条物理定律做成了硬规则——连线介质不兼容时拓扑校验直接拒绝，`set fabric` 只改协议层标志并大声警告物理介质不匹配，绝不会「贴心地」帮你把线偷偷换掉。选错线，数据面一定不通。',
+        },
+        bullets: [
+          '常见误判 ①：只看拉环颜色就断定对面是什么网——拉环色是运维管理惯例，工程上要靠 `link.medium`、端口配置和标签确认（游戏里则严格以 `SEM` 介质色为准）。',
+          '常见误判 ②：以为 DAC 铜缆便宜就全屋铺满 DAC——400G/800G DAC 又粗又硬且距离超过 3 米左右信号眼图就崩了，跨机柜还得靠 AOC 或光模块+光纤。',
+          '常见误判 ③：看到链路 `status = up` 就以为它能跑满标称带宽——链路可以同时满足 `up` 但 `health = 0.5`（Fail-slow 半速）或 `ber` 超标，永远结合「当前单向有效速率 = 标称 × health」一起看。',
+        ],
+      },
+    ],
+    sources: [
+      {
+        label: 'NVIDIA Networking 官方文档门户',
+        url: 'https://docs.nvidia.com/networking/',
+        note: '检索关键词：InfiniBand / Ethernet Cables and Transceivers、OSFP、QSFP112、DAC、AOC、NDR、XDR、800G 光模块功耗',
+      },
+      {
+        label: 'PCI-SIG 官方规范入口',
+        url: 'https://pcisig.com/specifications',
+        note: 'PCI Express Base Specification 物理层 LTSSM、链路均衡与 Retimer / Optical Aware 扩展规范',
+      },
+      {
+        label: 'IEEE 802.1 / 802.3 相关标准入口（IEEE 802 官方站）',
+        url: 'https://www.ieee802.org/',
+        note: '以太网物理层（802.3）400G/800G PAM4、FEC 与光纤介质标准工作组入口',
+      },
+    ],
+  },
+  {
     id: 'pcie-arch',
     category: '机内互连',
     title: 'PCIe 树与 TLP：从 RC 到信用池',
     subtitle: '点对点树、虚拟桥、BAR/IOVA、Posted/Non-Posted 与三种“完成”',
     tags: ['PCIe', 'TLP', 'BAR', 'IOVA', 'Posted', 'Credit', 'Replay'],
+    related: ['hw-pcie-switch', 'hw-cpu', 'hw-gpu', 'pcie-perf'],
     blocks: [
       {
         heading: 'PCIe 是点到点链路组成的树，不是共享广播总线',
@@ -136,20 +1388,8 @@ export const ENCYCLOPEDIA_SECTIONS: EncyclopediaSection[] = [
           '每条 PCIe 链路只连接两个端口（上游口与下游口），一条 lane 是一对差分信号（独立 TX/RX，全双工），`x16` 就是 16 条 lane 条带化并行。Root Complex（RC）连接 CPU/内存子系统与 I/O 树；Root Port（RP）定义一个独立的 hierarchy domain。PCIe 规范只保证交换机层级内的 P2P 路由明确，跨 Root Port/跨 hierarchy domain 的 P2P 是否由 RC 转发是实现相关的（optional and implementation dependent）。',
           'PCIe Switch 在配置软件眼里不是一个单设备，而是“1 个上游端口（USP）+ 若干下游端口（DSP）+ 一组虚拟 PCI-to-PCI Bridge（Type 1）”。USP 朝 RC 方向，DSP 朝 Endpoint（EP）方向；EP（GPU、NIC、NVMe）是 Type 0 Function，既当 Requester 也当 Completer。交换机不能把一个 TLP 拆成更小的 TLP，但 RC 跨域转发 P2P 时允许拆包。Retimer 只在物理层重做信号整形与重定时，对枚举透明，不产生 Type 1 桥，也不做 TLP 路由。'
         ],
-        ascii: [
-          'CPU Socket 0 (NUMA 0)                         CPU Socket 1 (NUMA 1)',
-          '  DRAM ◄──► RC ── Root Port (Host Bridge)        RC ── Root Port (跨 Socket 走 UPI / xGMI)',
-          '                │ Gen5 x16（点到点链路）              │',
-          '        ┌───────▼────────┐                    ┌─────▼────────┐',
-          '        │ PCIe Switch    │                    │ PCIe Switch  │',
-          '        │ USP + 虚拟桥   │                    │ USP + DSP×N  │',
-          '        │ DSP0  DSP1 DSP2│                    └──┬─────┬─────┘',
-          '        └───┬────┬────┬──┘                       │     │',
-          '            │    │    └── DSP2 ──► NIC (EP, Type 0)   GPU   NIC',
-          '            │    └──────────► GPU0 (EP, BAR0/BAR1)',
-          '            └───────────────► GPU1',
-          '  注：跨 Socket 的 PCIe DMA 若穿过 UPI/xGMI，路径从“纯交换机”升级为跨 RC / 跨 NUMA。'
-        ].join('\n')
+        figure: 'concept-pcie-tree',
+        caption: '图：双路服务器 PCIe 树拓扑——CPU Root Complex / Root Port、PCIe Switch（1 USP + 多 DSP 虚拟桥）与下游 GPU / NIC 端点的连接关系，跨 Socket 经 UPI/xGMI 升级为 SYS 路径。',
       },
       {
         heading: 'BDF、BAR、MMIO 与 IOVA：四种地址各归谁用',
@@ -242,6 +1482,7 @@ export const ENCYCLOPEDIA_SECTIONS: EncyclopediaSection[] = [
     title: 'PCIe 带宽、P2P 门禁与 IOMMU/ACS',
     subtitle: '把 Gen4/5/6/7 单向口径、读延迟瓶颈、PIX/PXB 与三种隔离机制算清楚',
     tags: ['PCIe Gen5', 'PAM4', 'Little Law', 'nvidia-smi topo', 'IOMMU', 'ACS', 'Data Direct'],
+    related: ['hw-pcie-switch', 'hw-gpu', 'pcie-arch', 'ops'],
     blocks: [
       {
         heading: 'PCIe 精确带宽表：先问单向还是双向，再问 raw 还是编码后',
@@ -368,6 +1609,7 @@ export const ENCYCLOPEDIA_SECTIONS: EncyclopediaSection[] = [
     title: 'NVLink / NVSwitch / C2C 与开放 Scale-up',
     subtitle: '双向口径、crossbar 条带化、NVLink 网络隔离、NVLS 与 UALink 全景',
     tags: ['NVLink 4/5/6', 'NVSwitch', 'IMEX', 'NVLink-C2C', 'UALink', 'xGMI'],
+    related: ['hw-nvswitch', 'hw-gpu', 'nccl'],
     blocks: [
       {
         heading: '代际参数表：所有数字同时写清单向与双向',
@@ -393,6 +1635,13 @@ export const ENCYCLOPEDIA_SECTIONS: EncyclopediaSection[] = [
           'PCIe 树上的可见性随代次变化：HGX H100 的 4 颗 NVSwitch 在主机 PCIe 树上以 Bridge（示例 Device 22a3）出现，但它们的 PCIe 接口只用于管理/控制，**GPU 间 NVLink 数据绝不沿 PCIe 树穿过 NVSwitch PCI bridge**；HGX B200/B300 的 NVSwitch 不再作为 PCIe 设备出现在主机 PCIe 树上，而是通过基板上的 CX7 Bridge 设备管理。',
           'NVSwitch 是 crossbar 也不代表多对一不排队：多张 GPU 同时向同一目的 GPU 发送时，仍受目的端 NVLink 端口注入/接收容量和内部仲裁约束。'
         ]
+      },
+      {
+        figure: 'concept-nvlink-fabric',
+        caption: '图：NVLink / NVSwitch 域拓扑对照——左：普通 HGX 本机 8 GPU 经多颗机内 NVSwitch 条带化互联；右：NVL72 通过机架 Switch Tray 与铜背板把 72 GPU 纳入同一 NVLink 域，跨域必须经 NIC/HCA 走 Scale-out。',
+        paragraphs: [
+          '把这张图与上面的参数表对照看：图左是普通 HGX 8 卡 SXM 机型，每台 GPU 的多条 NVLink 链路分散连到机内几颗 NVSwitch 上，形成封闭的「本机 NVLink 域」；跨出这台机箱，即便机柜里还有别的服务器，普通 HGX 也不能直接拉一根 NVLink 互联，必须落到网卡（HCA/NIC）转成 IB 或 RoCE 报文。图右是 NVL72 这类机架级 NVLink Switch System：交换芯片集中装在独立的 Switch Tray（交换托盘）里，GPU 通过机架铜背板把链路分到各交换平面，使 72 块 GPU 在同一套高带宽显存语义域内通信。看到图中两条域之间画的网卡与以太网/IB 交换机，就记住那条线才是真正的「跨域带宽悬崖」——机内 NVLink 是数百 GB/s 级单向，而单口 400G NIC 只有 50 GB/s 单向。',
+        ],
       },
       {
         heading: 'NVLink 也有包/flit、信用流控和重传；但不是 PCIe TLP',
@@ -464,21 +1713,12 @@ export const ENCYCLOPEDIA_SECTIONS: EncyclopediaSection[] = [
     title: 'RDMA Verbs 完全指南',
     subtitle: '对象生命周期、WQE/Doorbell、Inline 与 imm_data、QP 状态机、重试与可见性',
     tags: ['ibverbs', 'QP 状态机', 'MR 权限', 'Inline', 'imm_data', 'RNR', 'CQ Overrun'],
+    related: ['hw-nic', 'infiniband', 'roce'],
     blocks: [
       {
         heading: '对象关系与销毁逆序：谁引用谁，谁最后死',
-        ascii: [
-          'Device Context（ibv_open_device；端口 port_num 从 1 开始）',
-          ' ├── PD（ibv_alloc_pd：保护域 / 隔离命名空间）',
-          ' │    ├── MR（ibv_reg_mr：addr/length/access → lkey 本地用、rkey 给对端用）',
-          ' │    ├── AH（ibv_create_ah：AV 路径属性；RC/UC 在 RTR 绑入 QP，UD 每个 Send WR 指定）',
-          ' │    ├── SRQ（ibv_create_srq：可选，多个 QP 共享接收缓冲池）',
-          ' │    └── QP（ibv_create_qp：SQ + RQ，qp_num，qp_type=RC/UC/UD，cap，sq_sig_all）',
-          ' └── CQ（ibv_create_cq：可绑 completion channel；QP 的 SQ→send_cq、RQ→recv_cq，可多 QP 共享）',
-          '',
-          '安全销毁顺序（严格按依赖逆序，且先停在途业务）：',
-          ' 停发并收完在途 CQE → 销毁 QP（必要时先退出多播组）→ 销毁 CQ 与 SRQ → dereg MR → dealloc PD → close context'
-        ].join('\n'),
+        figure: 'concept-verbs-queues',
+        caption: '图：RDMA Verbs 核心对象层级与队列模型——PD 保护域下的 MR（lkey/rkey）、AH、QP（SQ/RQ）与 CQ、SRQ 的引用关系及严格按依赖逆序销毁顺序。',
         table: {
           headers: ['对象', '关键职责', '最容易踩的规则'],
           rows: [
@@ -617,6 +1857,7 @@ export const ENCYCLOPEDIA_SECTIONS: EncyclopediaSection[] = [
     title: 'InfiniBand 架构：子网、管理面、VL 与信用流控',
     subtitle: 'LRH/GRH/BTH、双 CRC、OpenSM 七步、SL/VL、绝对信用与 CCA',
     tags: ['InfiniBand', 'OpenSM', 'LID', 'GID', 'LFT', 'VL', 'FCCL', 'FECN/BECN'],
+    related: ['hw-ib-leaf', 'hw-ib-spine', 'hw-sm', 'hw-nic'],
     blocks: [
       {
         heading: '设备角色与一张 IB 子网的边界',
@@ -760,6 +2001,7 @@ export const ENCYCLOPEDIA_SECTIONS: EncyclopediaSection[] = [
     title: 'RoCE v1 / v2 封装、GID 与逐字节排障',
     subtitle: 'v2 的 UDP 后绝不放 GRH；DSCP/PCP 映射、P_Key、ICRC 与 GID index 大坑',
     tags: ['RoCEv1', 'RoCEv2', 'UDP 4791', 'ICRC', 'GID Index', 'traffic_class', 'BTH'],
+    related: ['hw-eth-leaf', 'hw-nic', 'congestion'],
     blocks: [
       {
         heading: '逐字节封装对比：先认准 EtherType 和 UDP dport',
@@ -900,6 +2142,7 @@ export const ENCYCLOPEDIA_SECTIONS: EncyclopediaSection[] = [
     title: 'PFC、ECN、DCQCN、IB CCA 与无损/有损',
     subtitle: '逐字节 PFC、CNP 与 Headroom；DCQCN 状态机与论文最终参数纠偏；Storm ≠ Deadlock',
     tags: ['PFC', '802.1Qbb', 'Headroom', 'CNP', 'DCQCN', 'victim flow', 'PFC Storm', 'Deadlock'],
+    related: ['hw-eth-leaf', 'roce', 'routing'],
     blocks: [
       {
         heading: 'PFC（IEEE 802.1Qbb）逐字节帧格式：64B 的 L2 MAC Control 帧',
@@ -1080,6 +2323,7 @@ export const ENCYCLOPEDIA_SECTIONS: EncyclopediaSection[] = [
     title: '拓扑与收敛比：Clos、Rail 与超订的代价',
     subtitle: 'r²/2 与 k³/4、下行/上行方向约定、对分带宽单向口径与 Rail-only 带宽税',
     tags: ['Clos', 'Fat-tree', '收敛比', '对分带宽', 'Rail-optimized', 'Rail-only', 'Dragonfly', 'Torus'],
+    related: ['hw-ib-spine', 'hw-eth-spine', 'hw-cables', 'routing'],
     blocks: [
       {
         heading: '两层与三层 Clos 的规模上限公式（先数端口，再谈理想带宽）',
@@ -1095,6 +2339,13 @@ export const ENCYCLOPEDIA_SECTIONS: EncyclopediaSection[] = [
             ['Al-Fares `k`-ary 三层 Fat-tree（`k` 为偶数，`k` 口交换机）', '`k` 个 pod，每 pod `k/2` edge + `k/2` aggregation；每 edge 接 `k/2` 服务器；core 数 **`(k/2)² = k²/4`**；端点总数 **`N = k³/4`**', '`k=64`：core `1024` 台，端点 `64³/4 = 65,536`', '架构容量可做到 1:1 全对分，但 ECMP 哈希不均与多层极化仍会让“容量 1:1”不等于“实测 1:1”']
           ]
         }
+      },
+      {
+        figure: 'concept-clos-topology',
+        caption: '图：两层 Folded-Clos（Spine–Leaf）与 Rail-optimized 布线对照——每台 Leaf 的一半端口下行接服务器 NIC、另一半上行全连所有 Spine；同色 Rail 轨号对应同组 Leaf。',
+        paragraphs: [
+          '对照上面 r²/2 的规模算式看这张 Clos 图：每一台下层 Leaf（叶交换机）并不和别的 Leaf 直接拉线，而是把所有上行口分别插到每一台 Spine（脊交换机）上——因此任意两台挂在不同 Leaf 下的服务器通信，路径都是固定的「源服务器 → 源 Leaf → 某一台 Spine → 目的 Leaf → 目的服务器」（跨 Leaf 必走 3 个交换机跳）。图中不同颜色的服务器接入线代表不同的 Rail（轨道）：如果第 0 号 GPU 对应的 NIC 都接进 Rail-0 的一组 Leaf，那么同轨通信在 Leaf 覆盖范围内甚至不用爬 Spine；只有跨轨流量才必须穿过中间的 Spine 骨干。这也直观解释了为什么「Leaf 下行口数 : 上行口数」就是本层收敛比——把图上 Leaf 到 Spine 的线抽掉一半，所有跨 Leaf 流量能走的独木桥立刻少一半。',
+        ],
       },
       {
         heading: '收敛比方向统一：本百科与游戏一律写“下行容量 : 上行容量”',
@@ -1162,6 +2413,7 @@ export const ENCYCLOPEDIA_SECTIONS: EncyclopediaSection[] = [
     title: 'ECMP 熵陷阱、哈希碰撞/极化与多路径均衡',
     subtitle: '为什么 8 流 8 路完美不撞只有 0.24%；E-ECMP、Flowlet、AR 与 Spraying 的真实代价',
     tags: ['ECMP', 'E-ECMP', 'QP Scaling', 'Hash Polarization', 'JFI', 'MMR', 'Flowlet', 'Adaptive Routing', 'Spraying'],
+    related: ['hw-eth-leaf', 'hw-ib-leaf', 'topology'],
     blocks: [
       {
         heading: 'AI 流量为什么专门“克”传统 ECMP',
@@ -1278,6 +2530,7 @@ export const ENCYCLOPEDIA_SECTIONS: EncyclopediaSection[] = [
     title: 'NCCL 集合通信与拓扑协同',
     subtitle: 'S 约定、algbw/busbw 换算、α–β 模型、Ring/DBT、NVLS/SHARP 与真正的 PXN',
     tags: ['NCCL', 'AllReduce', 'algbw', 'busbw', 'NVLS', 'SHARP', 'PXN', 'Double Binary Tree', 'MoE'],
+    related: ['hw-gpu', 'hw-nvswitch', 'nvlink'],
     blocks: [
       {
         heading: '原语语义与硬约束：count、datatype、调用顺序错一个就可能 Hang',
@@ -1437,6 +2690,7 @@ export const ENCYCLOPEDIA_SECTIONS: EncyclopediaSection[] = [
     title: '2025–2026 新互联与协议前沿',
     subtitle: 'UEC 1.1（当前版）、UET 分层、UALink 1.0/2.0、PCIe 7.0/8.0、XDR 与 800G/1.6T 生态爬坡',
     tags: ['UEC 1.1', 'UET', 'UFH_32', 'CSIG', 'INC', 'UALink 2.0', 'PCIe 7.0', 'PCIe 8.0', 'XDR', 'ConnectX-9'],
+    related: ['hw-nic', 'hw-cables', 'roce'],
     blocks: [
       {
         heading: '先把时间轴摆对：什么是“当前生产主流”，什么是“新规范生态爬坡”',
@@ -1539,6 +2793,7 @@ export const ENCYCLOPEDIA_SECTIONS: EncyclopediaSection[] = [
     title: '实战排障命令手册与模拟器边界',
     subtitle: '每条命令看哪个字段、指标怎么换算，以及本游戏与 ns-3 / ASTRA-sim / SimAI 的分工',
     tags: ['nvidia-smi', 'lspci', 'ibstat', 'ibv_devinfo', 'ib_write_bw', 'ibdiagnet', 'PFC/ECN 计数器', 'ns-3', 'ASTRA-sim', 'SimAI', 'HTSim'],
+    related: ['hw-nic', 'hw-sm', 'verbs'],
     blocks: [
       {
         heading: '先声明边界：Fabric Lab 是“交互因果教学沙盒”，不是替代逐包仿真器',

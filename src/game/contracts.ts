@@ -311,11 +311,18 @@ export interface HeaderExplanation {
 
 export interface EncyclopediaTable { headers: string[]; rows: string[][] }
 export interface EncyclopediaSource { label: string; url: string; note?: string }
+export interface EncyclopediaSpecItem { label: string; value: string; hint?: string }
 
 export interface EncyclopediaBlock {
   heading?: string;
   paragraphs?: string[];
   bullets?: string[];
+  /** 顶部参数卡条（4 项左右核心指标），适合硬件图鉴速览。 */
+  specs?: EncyclopediaSpecItem[];
+  /** 精致矢量技术插画 ID（由 EncyclopediaFigure 渲染），替代粗糙 ASCII 字符画。 */
+  figure?: string;
+  /** 插画下方的图注说明。 */
+  caption?: string;
   table?: EncyclopediaTable;
   ascii?: string;
   callout?: { tone: 'red' | 'amber' | 'cyan' | 'violet' | 'green'; title: string; text: string };
@@ -330,4 +337,6 @@ export interface EncyclopediaSection {
   tags: string[];
   blocks: EncyclopediaBlock[];
   sources: EncyclopediaSource[];
+  /** 相关章节 ID 列表，渲染为可点击跳转的标签。 */
+  related?: string[];
 }

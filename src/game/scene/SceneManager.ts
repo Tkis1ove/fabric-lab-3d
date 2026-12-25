@@ -513,7 +513,7 @@ export class SceneManager implements ISceneManager {
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.1;
+    this.renderer.toneMappingExposure = 1.08;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
@@ -554,21 +554,21 @@ export class SceneManager implements ISceneManager {
     const roomEnv = new RoomEnvironment();
     this.envRT = pmrem.fromScene(roomEnv, 0.04);
     this.scene.environment = this.envRT.texture;
-    this.scene.environmentIntensity = 0.85;
+    this.scene.environmentIntensity = 1.0;
     roomEnv.dispose();
     pmrem.dispose();
 
     // Lighting rig: hemisphere base, warm key with soft shadows, cool cyan rim, warm bounce
-    const hemi = new THREE.HemisphereLight(0x8ec5ff, 0x162033, 0.85);
+    const hemi = new THREE.HemisphereLight(0x9bd0ff, 0x182236, 0.78);
     this.scene.add(hemi);
 
-    this.sun = new THREE.DirectionalLight(0xfff3e0, 2.5);
+    this.sun = new THREE.DirectionalLight(0xfff5e6, 2.75);
     this.sun.position.set(32, 56, 26);
     this.sun.castShadow = true;
     this.sun.shadow.mapSize.set(2048, 2048);
     this.sun.shadow.bias = -0.00035;
     this.sun.shadow.normalBias = 0.03;
-    this.sun.shadow.radius = 3;
+    this.sun.shadow.radius = 2.4;
     this.sun.shadow.camera.near = 2;
     this.sun.shadow.camera.far = 260;
     this.sun.shadow.camera.left = -40;
@@ -580,7 +580,7 @@ export class SceneManager implements ISceneManager {
     this.sun.target = this.sunTarget;
     this.scene.add(this.sun);
 
-    const rim = new THREE.DirectionalLight(0x38bdf8, 1.35);
+    const rim = new THREE.DirectionalLight(0x38bdf8, 1.45);
     rim.position.set(-45, 26, -38);
     this.scene.add(rim);
     const warmFill = new THREE.DirectionalLight(0xffb877, 0.55);
@@ -604,10 +604,10 @@ export class SceneManager implements ISceneManager {
     this.deviceMats = createDeviceMaterials();
     this.cableMat = new THREE.MeshStandardMaterial({
       vertexColors: true,
-      metalness: 0.45,
-      roughness: 0.4,
+      metalness: 0.5,
+      roughness: 0.33,
       transparent: true,
-      opacity: 0.76,
+      opacity: 0.9,
       depthWrite: false,
     });
     this.groundMat = createGroundMaterial();
@@ -1068,52 +1068,63 @@ export class SceneManager implements ISceneManager {
 
       const rangeStart = chMetal.vertexCount();
 
-      // Bottom floor pan (matte) + bottom & top frame rails
-      chMatte.box(w, 0.1, d, '#141d29', hx, baseY, hz);
+      // Bottom floor pan (matte) + beveled bottom & top frame rails (chamfer edges catch specular highlights)
+      chMatte.cbox(w, 0.1, d, 0.025, '#131c28', hx, baseY, hz);
       for (const sz of [-1, 1]) {
-        chMetal.box(w, 0.16, 0.2, '#7d8ea4', hx, baseY + 0.08, hz + sz * (d / 2));
-        chMetal.box(w + 0.06, 0.12, 0.16, '#93a4b8', hx, topY, hz + sz * (d / 2));
-        chMetal.box(0.2, 0.16, d, '#7d8ea4', hx + sz * (w / 2), baseY + 0.08, hz);
-        chMetal.box(0.16, 0.12, d + 0.06, '#93a4b8', hx + sz * (w / 2), topY, hz);
+        chMetal.cbox(w, 0.16, 0.2, 0.035, '#7c8ea4', hx, baseY + 0.08, hz + sz * (d / 2));
+        chMetal.cbox(w + 0.06, 0.12, 0.16, 0.03, '#96a8bd', hx, topY, hz + sz * (d / 2));
+        chMetal.cbox(0.2, 0.16, d, 0.035, '#7c8ea4', hx + sz * (w / 2), baseY + 0.08, hz);
+        chMetal.cbox(0.16, 0.12, d + 0.06, 0.03, '#96a8bd', hx + sz * (w / 2), topY, hz);
       }
       // Corner posts & external rack uprights with floor pads and tray rails
       for (const sx of [-1, 1]) {
         for (const sz of [-1, 1]) {
-          chMetal.box(0.22, height, 0.22, '#8596ab', hx + sx * (w / 2 - 0.06), baseY + height / 2, hz + sz * (d / 2 - 0.06));
+          chMetal.cbox(0.22, height, 0.22, 0.04, '#8899ae', hx + sx * (w / 2 - 0.06), baseY + height / 2, hz + sz * (d / 2 - 0.06));
           const px = hx + sx * (w / 2 + 0.45);
           const pz = hz + sz * (d / 2 + 0.45);
-          chMetal.box(0.28, topY + 0.45, 0.28, '#4c5b70', px, (topY + 0.45) / 2, pz);
-          chMetal.box(0.62, 0.08, 0.62, '#2c3746', px, 0.04, pz);
+          chMetal.cbox(0.28, topY + 0.45, 0.28, 0.04, '#4f5f74', px, (topY + 0.45) / 2, pz);
+          chMetal.cbox(0.62, 0.08, 0.62, 0.02, '#2c3746', px, 0.04, pz);
           // Horizontal slide rail connecting outer upright to chassis
-          chMetal.box(0.56, 0.1, 0.2, '#617286', hx + sx * (w / 2 + 0.2), baseY + 0.02, pz - sz * 0.45);
+          chMetal.cbox(0.56, 0.1, 0.2, 0.02, '#65778c', hx + sx * (w / 2 + 0.2), baseY + 0.02, pz - sz * 0.45);
+          // Rack upright cross-hole studs (subtle detail)
+          chMatte.quad(0.06, 0.06, '#17202c', px, baseY + 0.55, pz + sz * 0.141, 0, sz === 1 ? 0 : Math.PI, 0);
+          chMatte.quad(0.06, 0.06, '#17202c', px, baseY + 0.85, pz + sz * 0.141, 0, sz === 1 ? 0 : Math.PI, 0);
         }
       }
-      // Top-front accent model bar on frame
-      chGlow.box(w * 0.45, 0.04, 0.05, accent, hx, topY - 0.02, hz + d / 2 + 0.09);
+      // Top-front accent model bar on frame (thin refined indicator)
+      chGlow.box(w * 0.32, 0.025, 0.03, accent, hx, topY - 0.01, hz + d / 2 + 0.085);
 
-      // Front bezel, handles, vent slots and status LEDs (+Z face)
+      // Front bezel, handles, fine mesh ventilation slots and status LED dots (+Z face)
       const zFront = hz + d / 2 + 0.06;
-      chMetal.box(w, 0.32, 0.1, '#394659', hx, baseY + 0.24, zFront);
+      chMetal.cbox(w, 0.3, 0.1, 0.028, '#394659', hx, baseY + 0.24, zFront);
       for (const sx of [-1, 1]) {
-        chMetal.box(0.16, 0.62, 0.32, '#b6c2cf', hx + sx * (w / 2 - 0.7), baseY + 0.3, zFront + 0.2);
+        chMetal.cbox(0.14, 0.6, 0.3, 0.03, '#b8c5d3', hx + sx * (w / 2 - 0.65), baseY + 0.3, zFront + 0.19);
       }
-      for (let i = 0; i < 12; i++) {
-        chMatte.quad(0.34, 0.14, '#101722', hx - 2.6 + i * 0.47, baseY + 0.24, zFront + 0.055);
+      for (let i = 0; i < 28; i++) {
+        chMatte.quad(0.13, 0.13, '#0e1520', hx - w * 0.3 + i * (w * 0.6 / 27), baseY + 0.24, zFront + 0.056);
       }
-      chGlow.box(1.5, 0.045, 0.03, accent, hx - w * 0.26, baseY + 0.39, zFront + 0.06);
-      chGlow.box(0.08, 0.05, 0.03, '#4ade80', hx + w * 0.28, baseY + 0.26, zFront + 0.06);
-      chGlow.box(0.08, 0.05, 0.03, '#fbbf24', hx + w * 0.28 + 0.18, baseY + 0.26, zFront + 0.06);
+      chGlow.box(0.9, 0.025, 0.02, accent, hx - w * 0.27, baseY + 0.37, zFront + 0.06);
+      for (let li = 0; li < 5; li++) {
+        chGlow.box(0.045, 0.035, 0.02, li === 3 ? '#fbbf24' : li === 4 ? accent : '#4ade80', hx + w * 0.24 + li * 0.13, baseY + 0.28, zFront + 0.06);
+      }
 
-      // Rear PSU power modules, sockets and PCIe slot brackets (-Z face)
+      // Rear PSU power modules, sockets, fan grilles and PCIe slot brackets (-Z face)
       const zBack = hz - d / 2 - 0.04;
       for (let p = 0; p < 2; p++) {
         const px = hx - w * 0.32 + p * 2.4;
-        chMetal.box(2.2, 0.85, 0.72, '#637285', px, baseY + 0.5, zBack + 0.2);
-        chMatte.box(0.5, 0.38, 0.04, '#0f1620', px - 0.4, baseY + 0.5, zBack - 0.17);
-        chMetal.box(0.66, 0.08, 0.12, '#c3cfd9', px + 0.55, baseY + 0.32, zBack - 0.23);
+        chMetal.cbox(2.2, 0.85, 0.72, 0.045, '#657487', px, baseY + 0.5, zBack + 0.2);
+        // PSU grille slits + AC inlet socket + rocker switch
+        for (let gi = 0; gi < 6; gi++) {
+          chMatte.box(0.07, 0.52, 0.03, '#151d29', px + 0.05 + gi * 0.17, baseY + 0.53, zBack - 0.168);
+        }
+        chMatte.cbox(0.46, 0.36, 0.05, 0.012, '#0f1620', px - 0.55, baseY + 0.54, zBack - 0.17);
+        chMatte.box(0.18, 0.14, 0.06, '#263244', px - 0.2, baseY + 0.36, zBack - 0.18);
+        // PSU pull handle + green LED
+        chMetal.cbox(0.62, 0.06, 0.1, 0.02, '#cbd5e1', px + 0.55, baseY + 0.34, zBack - 0.23);
+        chGlow.box(0.06, 0.03, 0.02, '#4ade80', px - 0.85, baseY + 0.78, zBack - 0.17);
       }
       for (let i = 0; i < 8; i++) {
-        chMetal.box(0.24, 0.8, 0.06, '#a3b1c0', hx + w * 0.1 + i * 0.38, baseY + 0.48, zBack - 0.12);
+        chMetal.cbox(0.24, 0.8, 0.06, 0.015, '#a6b4c3', hx + w * 0.1 + i * 0.38, baseY + 0.48, zBack - 0.12);
       }
 
       this.chassisRanges.push({ hostId: h.id, start: rangeStart, end: chMetal.vertexCount() });
@@ -1129,17 +1140,21 @@ export class SceneManager implements ISceneManager {
         continue;
       }
       const shelfY = Math.max(0.16, dev.pos.y - 0.55);
-      rackMetal.box(7.5, 0.1, 5.0, '#3d4b5f', dev.pos.x, shelfY - 0.05, dev.pos.z);
+      rackMetal.cbox(7.5, 0.12, 5.0, 0.03, '#3f4e63', dev.pos.x, shelfY - 0.06, dev.pos.z);
+      rackMetal.cbox(7.46, 0.18, 0.08, 0.02, '#5d6f88', dev.pos.x, shelfY - 0.14, dev.pos.z + 2.48);
+      for (let vi = 0; vi < 14; vi++) {
+        chMatte.quad(0.22, 0.08, '#141d2a', dev.pos.x - 3.0 + vi * 0.46, shelfY - 0.14, dev.pos.z + 2.522);
+      }
       if (shelfY > 0.32) {
         for (const sx of [-1, 1]) {
           for (const sz of [-1, 1]) {
             const px = dev.pos.x + sx * 3.55;
             const pz = dev.pos.z + sz * 2.3;
-            rackMetal.box(0.16, shelfY, 0.16, '#5a6a80', px, shelfY / 2, pz);
-            rackMetal.box(0.4, 0.06, 0.4, '#2d3847', px, 0.03, pz);
+            rackMetal.cbox(0.16, shelfY, 0.16, 0.03, '#5d6e85', px, shelfY / 2, pz);
+            rackMetal.cbox(0.4, 0.06, 0.4, 0.02, '#2d3847', px, 0.03, pz);
           }
           // Side horizontal cross bar
-          rackMetal.box(0.08, 0.08, 4.6, '#49576b', dev.pos.x + sx * 3.55, shelfY * 0.5, dev.pos.z);
+          rackMetal.cbox(0.08, 0.08, 4.6, 0.018, '#4d5d73', dev.pos.x + sx * 3.55, shelfY * 0.5, dev.pos.z);
         }
       }
     }
@@ -1170,13 +1185,13 @@ export class SceneManager implements ISceneManager {
     if (this.roofData.length > 0) {
       if (!this.roofMat) {
         this.roofMat = new THREE.MeshStandardMaterial({
-          color: 0x5ea8ff,
-          metalness: 0.18,
-          roughness: 0.12,
+          color: 0x6cb4ff,
+          metalness: 0.15,
+          roughness: 0.08,
           transparent: true,
-          opacity: 0.12,
+          opacity: 0.085,
           depthWrite: false,
-          envMapIntensity: 1.2,
+          envMapIntensity: 1.3,
         });
         this.sharedMats.push(this.roofMat);
       }
@@ -1275,8 +1290,10 @@ export class SceneManager implements ISceneManager {
       // Port offsets from device centers (NIC rear OSFP, switch front cages, chip top)
       const outA = aRt.isExternalSwitch ? Math.min(2.35, horizLen * 0.28) : aRt.device.kind === 'nic' && !internal ? Math.min(0.82, horizLen * 0.25) : 0;
       const outB = bRt.isExternalSwitch ? Math.min(2.35, horizLen * 0.28) : bRt.device.kind === 'nic' && !internal ? Math.min(0.82, horizLen * 0.25) : 0;
-      const yOffA = internal ? (aRt.device.kind === 'nic' ? 0.16 : 0.22) : aRt.device.kind === 'nic' ? 0.03 : 0;
-      const yOffB = internal ? (bRt.device.kind === 'nic' ? 0.16 : 0.22) : bRt.device.kind === 'nic' ? 0.03 : 0;
+      // On-board links (PCIe / NVLink / SMP) are routed as flat PCB traces at substrate height:
+      // packages naturally occlude segments passing underneath, so traces emerge cleanly at package edges.
+      const yOffA = internal ? -0.055 : aRt.device.kind === 'nic' ? 0.06 : 0;
+      const yOffB = internal ? -0.055 : bRt.device.kind === 'nic' ? 0.06 : 0;
 
       const sX = aP.x + dirX * outA + perpX * parallelOff;
       const sZ = aP.z + dirZ * outA + perpZ * parallelOff;
@@ -1287,24 +1304,25 @@ export class SceneManager implements ISceneManager {
 
       const lengthApprox = Math.hypot(eX - sX, eY - sY, eZ - sZ);
       const sameHost = aRt.device.hostId !== null && aRt.device.hostId === bRt.device.hostId;
+      const halfSlope = Math.abs(sY - eY) * 0.5;
       let arch: number;
       switch (l.medium) {
         case 'pcie':
-          arch = sameHost ? 0.16 + Math.min(0.22, lengthApprox * 0.02) : 0.6 + Math.min(2.0, lengthApprox * 0.06);
+          arch = halfSlope + 0.6 + Math.min(2.0, lengthApprox * 0.06);
           break;
         case 'nvlink':
-          arch = 0.03;
+          arch = halfSlope + 0.35;
           break;
         case 'smp':
-          arch = 0.3;
+          arch = halfSlope + 0.3;
           break;
         case 'ib':
         case 'eth':
-          arch = sameHost ? 0.55 : Math.min(7.0, Math.max(2.2, lengthApprox * 0.11));
+          arch = sameHost ? halfSlope + 0.35 : halfSlope + Math.min(7.0, Math.max(2.6, lengthApprox * 0.12));
           break;
       }
 
-      const baseY = Math.max(sY, eY) + arch * 2.0;
+      const baseY = internal ? (sY + eY) * 0.5 : Math.max(sY, eY) + arch * 2.0;
       const midX = (sX + eX) / 2;
       const midZ = (sZ + eZ) / 2;
 
@@ -1432,8 +1450,10 @@ export class SceneManager implements ISceneManager {
     const cableGeos: THREE.BufferGeometry[] = [];
     let vOffset = 0;
     for (const rt of this.linkRuntimes) {
-      const segs = Math.max(3, Math.min(this.curveMaxSegs, 10, Math.round(rt.length * 0.2)));
-      const g = new THREE.TubeGeometry(rt.curveMid, segs, MEDIUM_CABLE_RADIUS[rt.link.medium], 4, false);
+      const internalLink = rt.link.medium === 'pcie' || rt.link.medium === 'nvlink' || rt.link.medium === 'smp';
+      const segs = internalLink ? 4 : Math.max(8, Math.min(this.curveMaxSegs + 4, 16, Math.round(rt.length * 0.35)));
+      const traceRadius = internalLink ? MEDIUM_CABLE_RADIUS[rt.link.medium] * 0.75 : MEDIUM_CABLE_RADIUS[rt.link.medium];
+      const g = new THREE.TubeGeometry(rt.curveMid, segs, traceRadius, internalLink ? 4 : 6, false);
       const count = g.attributes.position.count;
       const colArr = new Float32Array(count * 3);
       const base = cachedColor(MEDIUM_CABLE_HEX[rt.link.medium]);
@@ -1468,7 +1488,7 @@ export class SceneManager implements ISceneManager {
     let fOffset = 0;
     const addFlow = (rt: LinkRuntime, curve: THREE.QuadraticBezierCurve3, isAB: boolean) => {
       const segs = Math.max(5, Math.min(this.curveMaxSegs + 4, Math.round(rt.length * 0.3)));
-      const g = new THREE.TubeGeometry(curve, segs, MEDIUM_FLOW_RADIUS[rt.link.medium], 4, false);
+      const g = new THREE.TubeGeometry(curve, segs, MEDIUM_FLOW_RADIUS[rt.link.medium], 6, false);
       const uv = g.attributes.uv as THREE.BufferAttribute;
       const uvArr = uv.array as Float32Array;
       const uvScale = rt.length * FLOW_UV_DENSITY;
@@ -1528,7 +1548,7 @@ export class SceneManager implements ISceneManager {
     const cx = (minX + maxX) / 2;
     const cz = (minZ + maxZ) / 2;
     const span = Math.max(maxX - minX, maxZ - minZ);
-    const S = Math.min(120, Math.max(30, span * 0.64));
+    const S = Math.min(110, Math.max(24, span * 0.56 + 8));
 
     this.sunTarget.position.set(cx, 0, cz);
     this.sun.position.set(cx + S * 0.68, S * 1.25 + 22, cz + S * 0.52);
@@ -1539,9 +1559,11 @@ export class SceneManager implements ISceneManager {
     this.sun.shadow.camera.far = S * 3.6 + 140;
     this.sun.shadow.camera.updateProjectionMatrix();
 
-    this.fogExp2.density = Math.min(0.0065, Math.max(0.0026, 0.0065 - span * 0.000014));
+    // Keep large multi-node scenes crisp at overview distance (<4% atmospheric haze) instead of washing hardware out
+    this.fogExp2.density = Math.min(0.0016, Math.max(0.00075, 0.16 / Math.max(60, span * 2.2)));
     const gu = this.groundMat.uniforms.uFadeDensity as { value: number };
-    gu.value = this.fogExp2.density * 1.15;
+    // Decouple ground grid fade from atmospheric fog so grid softly dissolves near the cluster
+    gu.value = 0.0042;
   }
 
   private readonly groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
@@ -1603,7 +1625,7 @@ export class SceneManager implements ISceneManager {
 
     this.scene.fog = shadowsOn ? this.fogExp2 : null;
     this.groundShadowMesh.visible = shadowsOn;
-    this.groundMat.uniforms.uFadeDensity.value = shadowsOn ? this.fogExp2.density * 1.15 : 0.0065;
+    this.groundMat.uniforms.uFadeDensity.value = 0.0042;
 
     this.resize();
     if (changed && this.topology && this.linkRuntimes.length > 0) {
@@ -3547,6 +3569,13 @@ export class SceneManager implements ISceneManager {
 
     for (const g of this.sharedGeos) g.dispose();
     this.sharedGeos = [];
+    const matTextures = new Set<THREE.Texture>();
+    for (const std of [this.deviceMats.metal, this.deviceMats.matte, this.fanMat]) {
+      for (const tex of [std.map, std.normalMap, std.roughnessMap, std.bumpMap]) {
+        if (tex) matTextures.add(tex);
+      }
+    }
+    for (const tex of matTextures) tex.dispose();
     for (const m of this.sharedMats) m.dispose();
     this.sharedMats = [];
 

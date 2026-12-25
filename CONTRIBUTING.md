@@ -160,9 +160,11 @@ buildPacketHeader(input: PacketHeaderInput): HeaderExplanation
 
 ---
 
-### D. 百科手册与仿真 CLI 命令
+### D. 百科手册（硬件图鉴）与仿真 CLI 命令
 
-- **百科条目**：在 `src/game/content/encyclopedia.ts` 的 `ENCYCLOPEDIA_SECTIONS: EncyclopediaSection[]` 中添加小节。`blocks` 支持 `paragraphs`、`bullets`、`table`、`ascii`、`callout`（`tone: 'red' | 'amber' | 'cyan' | 'violet' | 'green'`）、`code` 混排；`sources` 请填写真实可访问的规范、论文或官方文档链接，标注章节出处。
+- **百科条目**：在 `src/game/content/encyclopedia.ts` 的 `ENCYCLOPEDIA_SECTIONS: EncyclopediaSection[]` 中添加小节。`blocks` 支持 `specs`（4 项核心参数卡）、`figure` + `caption`（精致内联 SVG 矢量插画与图注）、`paragraphs`、`bullets`、`table`、`callout`（`tone: 'red' | 'amber' | 'cyan' | 'violet' | 'green'`）、`code` 混排；**请勿新增 `ascii` 字符画块**（已有字符画已全部替换为 SVG 插画，`tests/encyclopedia.spec.ts` 有断言）。`sources` 请填写真实可访问的规范、论文或官方文档链接，标注章节出处；`related` 填写 2–5 个真实存在的章节 ID 供读者一键跳转（测试会校验无死链）。
+- **插画组件**：百科 SVG 插画位于 `src/components/figures/`，统一 `viewBox="0 0 720 340"`，根组件 `EncyclopediaFigure({ id })` 按 ID 分发。所有 `<defs>` 内的渐变与 `<marker>` 必须用 `useId()` 生成唯一前缀（测试会同时渲染全部 17 张图检查全局无重复 `id` 且 `url(#)` 引用可解析）。保持「少即是多」：清晰几何面 + 细描边 + 两侧引线标注，最小字号 ≥10px，标注文字不压线不重叠。
+- **新增硬件类别时**：若新增 `DeviceKind`，需同步更新 `src/game/content/hardwareIds.ts` 的 `HARDWARE_SECTION_ID_BY_KIND` 映射、撰写对应的「硬件图鉴」专章与 SVG 解剖图，并在 `tests/encyclopedia.spec.ts` 的 `DEVICE_KINDS` 列表中补充。右侧设备检查器会自动根据该映射显示「硬件图鉴 · 结构解剖与原理」直达按钮。
 - **仿真 CLI**：在 `src/game/sim/cli.ts` 的 `executeCliCommand(engine, command)` 实现命令解析与输出，并在 `src/game/content/encyclopedia.ts` 的 `GAME_TERMINAL_COMMANDS` 登记 `{ cmd, desc }`（终端 `help` 与快捷命令列表同源）。
   - **红线**：`GAME_TERMINAL_COMMANDS` 前 8 条必须是**只读巡检命令**（终端侧栏直接点击执行，不能改变策略状态）。
   - `tests/missions.spec.ts` 会遍历执行所有 `QUICK_COMMANDS` 断言不抛异常，新增命令请保证无拓扑/无 QP 等边界状态下也不崩溃。

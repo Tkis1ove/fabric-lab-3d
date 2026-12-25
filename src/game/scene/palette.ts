@@ -31,11 +31,11 @@ export const MEDIUM_FLOW_HEX: Record<LinkMedium, string> = {
 };
 
 export const MEDIUM_CABLE_HEX: Record<LinkMedium, string> = {
-  pcie: '#9a6430',
-  nvlink: '#1d6f6c',
-  smp: '#4f87ab',
-  ib: '#3b2d6b',
-  eth: '#163c66',
+  pcie: '#9c6b38',
+  nvlink: '#27857d',
+  smp: '#5d9bc2',
+  ib: '#5d4aa8',
+  eth: '#2872b0',
 };
 
 export const MEDIUM_FLOW_RADIUS: Record<LinkMedium, number> = {
@@ -47,11 +47,11 @@ export const MEDIUM_FLOW_RADIUS: Record<LinkMedium, number> = {
 };
 
 export const MEDIUM_CABLE_RADIUS: Record<LinkMedium, number> = {
-  pcie: 0.028,
-  nvlink: 0.034,
-  smp: 0.055,
-  ib: 0.07,
-  eth: 0.066,
+  pcie: 0.022,
+  nvlink: 0.026,
+  smp: 0.032,
+  ib: 0.046,
+  eth: 0.044,
 };
 
 export const MEDIUM_FLOW_NUM: Record<LinkMedium, number> = {

@@ -47,7 +47,7 @@ export function createGroundMaterial(): THREE.ShaderMaterial {
         float groundR = length(xz);
 
         float sheen = exp(-(groundR * groundR) / 18000.0);
-        vec3 col = mix(uBaseColor, uSheenColor, sheen * 0.55);
+        vec3 col = mix(uBaseColor, uSheenColor, sheen * 0.5);
 
         float fade = 1.0 - exp(-uFadeDensity * uFadeDensity * camDist * camDist);
         float vis = 1.0 - clamp(fade, 0.0, 1.0);
@@ -60,10 +60,10 @@ export function createGroundMaterial(): THREE.ShaderMaterial {
         float rw = abs(fract(groundR / 30.0 - 0.5) - 0.5) * 30.0 / max(fwidth(groundR), 1e-4);
         float ring = (1.0 - smoothstep(0.35, 1.25, rw)) * 0.5;
 
-        col = mix(col, uMinorColor, minor * 0.42 * vis);
-        col = mix(col, uMajorColor, major * 0.65 * vis);
-        col = mix(col, uMajorColor, superG * 0.85 * vis);
-        col = mix(col, uRingColor, ring * 0.35 * vis);
+        col = mix(col, uMinorColor, minor * 0.22 * vis);
+        col = mix(col, uMajorColor, major * 0.4 * vis);
+        col = mix(col, uMajorColor, superG * 0.55 * vis);
+        col = mix(col, uRingColor, ring * 0.16 * vis);
 
         col = mix(uBaseColor, col, vis);
         gl_FragColor = vec4(col, 1.0);
@@ -133,7 +133,7 @@ export function createFlowMaterial(): FlowMaterialBundle {
         float a = clamp(alpha * stream * fogFade * 0.86, 0.0, 1.0);
         if (a < 0.003) discard;
 
-        vec3 col = mix(vColor, vec3(1.0), wave * 0.1);
+        vec3 col = mix(vColor, vec3(1.0), wave * 0.18);
         gl_FragColor = vec4(col, a);
         #include <colorspace_fragment>
       }

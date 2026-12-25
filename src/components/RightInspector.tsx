@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import {
   Activity,
   ArrowLeftRight,
+  BookOpen,
   Box,
   Cable,
   Cpu,
@@ -21,6 +22,7 @@ import {
   Wrench,
 } from 'lucide-react'
 import { DEVICE_KIND_LABELS, DEVICE_KIND_SHORT, LAYER_LABELS, MEDIUM_COLORS, MEDIUM_LABELS, formatGbps, formatLid, formatNum, safePct } from './format'
+import { HARDWARE_SECTION_ID_BY_KIND } from '@/game/content/hardwareIds'
 import { useUi } from './uiContext'
 import { ConfirmButton, FoldCard, InlineNotice, Meter } from './uiPrimitives'
 
@@ -62,7 +64,7 @@ export default function RightInspector() {
 }
 
 function DeviceInspector() {
-  const { controller, snapshot, inspectLink, setTrafficEndpoints, openLeft, pushNotice } = useUi()
+  const { controller, snapshot, inspectLink, setTrafficEndpoints, openLeft, pushNotice, openHandbook } = useUi()
   const detail = snapshot.deviceDetail!
   const { device, metric } = detail
   const fabric = snapshot.topology.policy.fabric
@@ -119,6 +121,14 @@ function DeviceInspector() {
           <div><span>端口 LFT / 转发表</span><strong>{metric.lftReady ? '已就绪' : '未下发'}</strong></div>
         </div>
         {detail.pcieTopoRow && <pre className="fl-code-mini" title="nvidia-smi topo -m 对应行">{detail.pcieTopoRow}</pre>}
+        <button
+          type="button"
+          className="fl-btn fl-btn--secondary fl-btn--block fl-mt-sm"
+          onClick={() => openHandbook(HARDWARE_SECTION_ID_BY_KIND[device.kind])}
+          title="打开百科「硬件图鉴」中该硬件的专属结构插画、部件拆解与实验指南"
+        >
+          <BookOpen size={13} /> 硬件图鉴 · 结构解剖与原理
+        </button>
       </section>
 
       <FoldCard title="地址身份与硬件能力" subtitle="GUID · LID · GID · IP · MAC · BDF" defaultOpen>
@@ -292,7 +302,7 @@ function DeviceInspector() {
 }
 
 function LinkInspector() {
-  const { controller, snapshot, inspectDevice } = useUi()
+  const { controller, snapshot, inspectDevice, openHandbook } = useUi()
   const detail = snapshot.linkDetail!
   const { link, metric } = detail
   const effGbps = link.speedGbps * link.health
@@ -319,6 +329,14 @@ function LinkInspector() {
           <div><span>MPS / MTU</span><strong>{link.mpsBytes} B / {link.mtuBytes} B</strong></div>
           <div><span>BER / 优先级</span><strong>{link.ber.toExponential(1)} / {link.medium === 'ib' ? `VL ${link.vl}` : `Prio ${link.priority}`}</strong></div>
         </div>
+        <button
+          type="button"
+          className="fl-btn fl-btn--ghost fl-btn--block fl-mt-sm"
+          onClick={() => openHandbook('hw-cables')}
+          title="在百科硬件图鉴中查看线缆、DAC/AOC 与光模块介质详解"
+        >
+          <BookOpen size={12} /> 链路介质百科（线缆 / 光模块）
+        </button>
       </section>
 
       <section className="fl-card">

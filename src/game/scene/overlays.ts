@@ -6,17 +6,30 @@ const LABEL_BASE_STYLE = [
   'top:0',
   'display:none',
   'align-items:center',
-  'padding:2px 7px',
-  'border-radius:6px',
-  'background:rgba(8,15,26,.82)',
-  'border:1px solid rgba(56,189,248,.45)',
-  'box-shadow:0 2px 10px rgba(0,0,0,.35)',
-  'color:#e2f1ff',
-  'font:10.5px/1.35 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace',
+  'padding:3px 8px',
+  'border-radius:7px',
+  'background:rgba(9,16,28,.88)',
+  'border:1px solid rgba(56,189,248,.32)',
+  'box-shadow:0 4px 14px rgba(0,0,0,.38)',
+  'color:#e6f0ff',
+  'font:500 10.5px/1.4 "Inter","PingFang SC","Microsoft YaHei",system-ui,sans-serif',
+  'letter-spacing:.15px',
   'white-space:nowrap',
   'pointer-events:none',
   'will-change:transform',
 ].join(';');
+
+/** Soft translucent accent border for labels (only PFC/critical alerts stay bright). */
+function softenBorderColor(input: string): string {
+  const s = input.trim();
+  const m = /^#([0-9a-f]{6})$/i.exec(s);
+  if (!m) return s;
+  const n = parseInt(m[1], 16);
+  const r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
+  const isAlert = (r === 251 && g === 77 && b === 109) || (r === 239 && g === 68 && b === 68);
+  const alpha = isAlert ? 0.82 : 0.34;
+  return `rgba(${r},${g},${b},${alpha})`;
+}
 
 interface LabelSlot {
   el: HTMLDivElement;
@@ -65,7 +78,7 @@ export class LabelOverlay {
       el.style.cssText = LABEL_BASE_STYLE;
 
       const dot = document.createElement('span');
-      dot.style.cssText = 'display:inline-block;width:6px;height:6px;border-radius:50%;margin-right:6px;background:#38bdf8;flex:none;';
+      dot.style.cssText = 'display:inline-block;width:5px;height:5px;border-radius:50%;margin-right:6px;background:#38bdf8;flex:none;';
 
       const text = document.createElement('span');
       text.style.cssText = 'display:inline-block;';
@@ -79,7 +92,7 @@ export class LabelOverlay {
       badge.appendChild(badgeText);
 
       const barWrap = document.createElement('div');
-      barWrap.style.cssText = 'display:none;margin-left:6px;width:28px;height:4px;border-radius:2px;background:rgba(148,163,184,.22);overflow:hidden;flex:none;';
+      barWrap.style.cssText = 'display:none;margin-left:7px;width:26px;height:3px;border-radius:2px;background:rgba(148,163,184,.2);overflow:hidden;flex:none;';
       const barFill = document.createElement('div');
       barFill.style.cssText = 'width:0%;height:100%;background:#22d3ee;';
       barWrap.appendChild(barFill);
@@ -148,7 +161,7 @@ export class LabelOverlay {
       s.lastText = text;
     }
     if (s.lastBorder !== borderColor) {
-      s.el.style.borderColor = borderColor;
+      s.el.style.borderColor = softenBorderColor(borderColor);
       s.lastBorder = borderColor;
     }
     if (s.lastDot !== dotColor) {
@@ -232,12 +245,12 @@ export class TooltipOverlay {
       'top:0',
       'display:none',
       'pointer-events:none',
-      'padding:7px 10px',
-      'border-radius:8px',
-      'background:rgba(7,13,24,.93)',
-      'border:1px solid rgba(56,189,248,.4)',
-      'box-shadow:0 6px 24px rgba(0,0,0,.45)',
-      'font:11px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace',
+      'padding:8px 11px',
+      'border-radius:9px',
+      'background:rgba(8,15,27,.95)',
+      'border:1px solid rgba(56,189,248,.35)',
+      'box-shadow:0 10px 28px rgba(0,0,0,.52)',
+      'font:500 11px/1.55 "Inter","PingFang SC","Microsoft YaHei",system-ui,sans-serif',
       'color:#e2e8f0',
       'max-width:340px',
       'z-index:auto',
@@ -280,8 +293,7 @@ export class TooltipOverlay {
       if (vals[i] && line.style.display !== 'block') line.style.display = 'block';
     }
     if (this.lines[3].style.display !== 'none') this.lines[3].style.display = 'none';
-    const bColor = accent;
-    this.el.style.borderColor = bColor;
+    this.el.style.borderColor = softenBorderColor(accent);
 
     // Convert client coords into parent-relative coords
     const rect = this.parent.getBoundingClientRect();

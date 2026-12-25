@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { ArrowUp, BookOpen, Check, ChevronRight, Code2, Copy, ExternalLink, Search, Tag, X } from 'lucide-react'
+import { ArrowUp, BookOpen, Check, ChevronRight, Code2, Copy, ExternalLink, Link2, Search, Sparkles, Tag, X } from 'lucide-react'
 import { ENCYCLOPEDIA_SECTIONS } from '@/game/content/encyclopedia'
 import type { EncyclopediaBlock, EncyclopediaSection } from '@/game/contracts'
 import Modal from './Modal'
+import { EncyclopediaFigure } from './figures/EncyclopediaFigure'
 
 export interface HandbookModalProps {
   initialSectionId?: string | null
@@ -14,6 +15,8 @@ function blockToText(b: EncyclopediaBlock): string {
   if (b.heading) parts.push(b.heading)
   if (b.paragraphs) parts.push(...b.paragraphs)
   if (b.bullets) parts.push(...b.bullets)
+  if (b.specs) for (const s of b.specs) parts.push(s.label, s.value, s.hint || '')
+  if (b.caption) parts.push(b.caption)
   if (b.table) parts.push(...b.table.headers, ...b.table.rows.flat())
   if (b.ascii) parts.push(b.ascii)
   if (b.code) parts.push(b.code)
@@ -39,14 +42,17 @@ function inlineCode(text: string): ReactNode[] {
 
 function findSnippet(s: EncyclopediaSection, q: string): string {
   const needle = q.toLowerCase()
+  const candidates: string[] = []
   for (const b of s.blocks) {
-    for (const text of [...(b.paragraphs || []), ...(b.bullets || []), b.callout?.text || '', b.heading || '']) {
-      if (text.toLowerCase().includes(needle)) {
-        const idx = text.toLowerCase().indexOf(needle)
-        const start = Math.max(0, idx - 28)
-        const end = Math.min(text.length, idx + q.length + 48)
-        return `${start > 0 ? '…' : ''}${text.slice(start, end)}${end < text.length ? '…' : ''}`
-      }
+    candidates.push(...(b.paragraphs || []), ...(b.bullets || []), b.callout?.text || '', b.heading || '', b.caption || '')
+    for (const sp of b.specs || []) candidates.push(sp.value, sp.hint || '')
+  }
+  for (const text of candidates) {
+    if (text.toLowerCase().includes(needle)) {
+      const idx = text.toLowerCase().indexOf(needle)
+      const start = Math.max(0, idx - 28)
+      const end = Math.min(text.length, idx + q.length + 48)
+      return `${start > 0 ? '…' : ''}${text.slice(start, end)}${end < text.length ? '…' : ''}`
     }
   }
   return s.subtitle
@@ -98,6 +104,30 @@ export default function HandbookModal({ initialSectionId, onClose }: HandbookMod
     return Array.from(map.entries())
   }, [sections])
 
+  const sectionById = useMemo(() => new Map(sections.map((s) => [s.id, s])), [sections])
+
+  const relatedSections = useMemo(() => {
+    if (!activeSection?.related) return []
+    const seen = new Set<string>([activeSection.id])
+    const out: EncyclopediaSection[] = []
+    for (const id of activeSection.related) {
+      const hit = sectionById.get(id)
+      if (hit && !seen.has(hit.id)) {
+        seen.add(hit.id)
+        out.push(hit)
+      }
+    }
+    return out
+  }, [activeSection, sectionById])
+
+  const outline = useMemo(() => {
+    if (!activeSection) return []
+    return activeSection.blocks
+      .map((b, i) => ({ heading: b.heading || '', index: i }))
+      .filter((x) => Boolean(x.heading))
+      .slice(0, 10)
+  }, [activeSection])
+
   const results = useMemo(() => {
     const q = query.trim().toLowerCase()
     if (!q) return []
@@ -134,26 +164,36 @@ export default function HandbookModal({ initialSectionId, onClose }: HandbookMod
     setQuery('')
   }
 
+  const jumpToBlock = (blockIndex: number) => {
+    const root = contentRef.current
+    if (!root) return
+    const blocks = root.querySelectorAll('.fl-handbook-blocks > .fl-handbook-block')
+    const target = blocks.item(blockIndex)
+    if (!target) return
+    const top = target.getBoundingClientRect().top - root.getBoundingClientRect().top + root.scrollTop - 14
+    root.scrollTo({ top: Math.max(0, top), behavior: 'smooth' })
+  }
+
   return (
     <Modal
-      title="互联协议百科手册"
-      subtitle="工程术语、报文字节格式、硬件路径与已核验协议红线 · 支持全文检索"
+      title="互联百科 · 硬件图鉴与协议手册"
+      subtitle="12 篇逐硬件解剖图鉴、精致矢量结构插画、协议字节格式与已核验红线 · 支持全文检索与章节直达"
       icon={<BookOpen size={20} />}
       onClose={onClose}
-      width="min(1180px, 95vw)"
-      height="86vh"
+      width="min(1260px, 96vw)"
+      height="88vh"
       className="fl-handbook-modal"
-      headerExtra={<span className="fl-badge fl-badge--cyan">{sections.length} 章节</span>}
+      headerExtra={<span className="fl-badge fl-badge--cyan">{sections.length} 篇专章</span>}
     >
       <div className="fl-handbook">
         <aside className="fl-handbook-nav">
           <div className="fl-handbook-search">
             <Search size={14} />
-            <input type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="搜索 WQE、4791、PFC、NVLink…" aria-label="搜索百科内容" />
+            <input type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="搜索 GPU、网卡、NVSwitch、4791…" aria-label="搜索百科内容" />
             {query && <button type="button" onClick={() => setQuery('')} aria-label="清空搜索"><X size={12} /></button>}
           </div>
           <div className="fl-hot-search">
-            {['WQE', '4791', 'NVLink', 'PFC', 'IOMMU'].map((kw) => (
+            {['GPU', 'NVSwitch', '网卡', 'PFC', 'NVLink'].map((kw) => (
               <button key={kw} type="button" className={`fl-chip fl-chip--small ${query === kw ? 'is-active' : ''}`} onClick={() => setQuery(kw)}>{kw}</button>
             ))}
           </div>
@@ -176,8 +216,14 @@ export default function HandbookModal({ initialSectionId, onClose }: HandbookMod
               </>
             ) : (
               categories.map(([cat, list]) => (
-                <div key={cat} className="fl-handbook-group">
-                  <div className="fl-handbook-group-title">{cat}<span>{list.length}</span></div>
+                <div key={cat} className={`fl-handbook-group ${cat === '硬件图鉴' ? 'fl-handbook-group--hw' : ''}`}>
+                  <div className="fl-handbook-group-title">
+                    <span className="fl-handbook-group-name">
+                      {cat === '硬件图鉴' && <Sparkles size={11} />}
+                      {cat}
+                    </span>
+                    <span>{list.length}</span>
+                  </div>
                   {list.map((s) => (
                     <button
                       key={s.id}
@@ -207,12 +253,42 @@ export default function HandbookModal({ initialSectionId, onClose }: HandbookMod
                 </div>
               </header>
 
+              {outline.length >= 2 && (
+                <div className="fl-block-toc" aria-label="本节内容导航">
+                  {outline.map((item) => (
+                    <button key={item.index} type="button" className="fl-block-toc__chip" onClick={() => jumpToBlock(item.index)}>
+                      {item.heading.replace(/\*\*/g, '')}
+                    </button>
+                  ))}
+                </div>
+              )}
+
               <div className="fl-handbook-blocks">
                 {activeSection.blocks.map((b, i) => {
                   const codeKey = `${activeSection.id}-${i}`
                   return (
-                    <section key={codeKey} className="fl-handbook-block">
+                    <section key={codeKey} className={`fl-handbook-block ${b.heading || b.specs || b.figure ? '' : 'fl-handbook-block--plain'}`}>
                       {b.heading && <h3>{inlineCode(b.heading)}</h3>}
+                      {b.specs && b.specs.length > 0 && (
+                        <div className="fl-spec-grid">
+                          {b.specs.map((sp, si) => (
+                            <div key={si} className="fl-spec-card">
+                              <span className="fl-spec-card__label">{sp.label}</span>
+                              <strong className="fl-spec-card__value">{inlineCode(sp.value)}</strong>
+                              {sp.hint && <small className="fl-spec-card__hint">{inlineCode(sp.hint)}</small>}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      {b.figure && (
+                        <figure className="fl-figure-card">
+                          <div className="fl-figure-canvas">
+                            <EncyclopediaFigure id={b.figure} />
+                          </div>
+                          {b.caption && <figcaption className="fl-figure-caption">{inlineCode(b.caption)}</figcaption>}
+                        </figure>
+                      )}
+                      {!b.figure && b.caption && <p className="fl-figure-caption">{inlineCode(b.caption)}</p>}
                       {b.paragraphs?.map((p, pi) => <p key={`p-${pi}`}>{inlineCode(p)}</p>)}
                       {b.bullets && b.bullets.length > 0 && <ul>{b.bullets.map((item, bi) => <li key={`b-${bi}`}>{inlineCode(item)}</li>)}</ul>}
                       {b.callout && (
@@ -249,6 +325,19 @@ export default function HandbookModal({ initialSectionId, onClose }: HandbookMod
                   )
                 })}
               </div>
+
+              {relatedSections.length > 0 && (
+                <nav className="fl-related-nav" aria-label="相关章节">
+                  <div className="fl-related-nav__title"><Link2 size={13} /> 相关章节 · 继续深入</div>
+                  <div className="fl-related-nav__list">
+                    {relatedSections.map((rs) => (
+                      <button key={rs.id} type="button" className="fl-related-chip" onClick={() => selectSection(rs.id)} title={`跳转到：${rs.title}`}>
+                        <span>{rs.title}</span><ChevronRight size={12} />
+                      </button>
+                    ))}
+                  </div>
+                </nav>
+              )}
 
               {activeSection.sources.length > 0 && (
                 <footer className="fl-handbook-sources">
